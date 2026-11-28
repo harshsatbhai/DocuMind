@@ -43,6 +43,8 @@
     "macOS": {
       "signingIdentity": "-",
       "hardenedRuntime": false
-    }
+    },
+    "publisher": "Harshwardhan Satbhai",
+    "copyright": "Copyright © 2026 Harshwardhan Satbhai. MIT Licence."
   }
 }
