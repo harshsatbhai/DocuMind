@@ -147,6 +147,11 @@
   .tray .trace { fill: none; stroke: #FFE66D; stroke-width: 3; stroke-dasharray: 100; stroke-dashoffset: 0; }
   .slide.play .tray .trace { animation: trace 1.1s .5s both cubic-bezier(.2,.7,.2,1); }
   @keyframes trace { from { stroke-dashoffset: 100; } }
+  /* a real photo (webp) with the outline drawn over it */
+  .photo.snap { padding: 12px; }
+  .photo .pic { position: relative; height: 270px; aspect-ratio: 365 / 547; transform: rotate(-1.5deg); box-shadow: 0 12px 18px -8px rgba(0,0,0,.6); }
+  .photo .pic img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 4px; }
+  .photo .pic svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: none; filter: none; overflow: visible; }
   .photo .scan { position: absolute; left: 10px; top: 10px; font-family: var(--mono); font-size: 10px; color: #F3E9DC; background: rgba(0,0,0,.35); padding: 2px 8px; border-radius: 999px; }
 
   /* the row of file types under the example */
@@ -407,7 +412,7 @@
 
           <div class="slide" data-type="jpg">
             <div class="sheet">
-              <div class="file"><span>parts_tray.jpg</span><span>photo, local image model</span></div>
+              <div class="file"><span>parts_tray.jpg</span><span>photo, image model</span></div>
               <div class="photo">
 <svg class="tray" viewBox="0 0 420 236" role="img" aria-label="Metal parts tray with 14 bolts on the left and 18 nuts on the right">
 <defs><linearGradient id="trayg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9AA3AF"/><stop offset="1" stop-color="#6B7380"/></linearGradient>
@@ -460,6 +465,25 @@
               <span class="src">[Source: parts_tray.jpg | image description]</span>
             </div>
           </div>
+          <div class="slide" data-type="webp">
+            <div class="sheet">
+              <div class="file"><span>pipe_wrench.webp</span><span>photo, image model</span></div>
+              <div class="photo snap">
+                <div class="pic">
+                  <img src="pipe_wrench.webp" width="365" height="547" alt="A red-handled KORVANTH pipe wrench gripping a steel pipe in a workshop" loading="lazy" decoding="async">
+                  <svg class="tray" viewBox="0 0 365 547" aria-hidden="true" preserveAspectRatio="none">
+                    <rect class="trace" x="-74" y="223" width="471" height="150" rx="75" pathLength="100" transform="rotate(-69.6 161 298)"/>
+                  </svg>
+                </div>
+              </div>
+            </div>
+            <div class="answer">
+              <div class="q">What is this product? What is its use?</div>
+              A KORVANTH pipe wrench, an adjustable wrench with toothed jaws. It's used to grip and turn round pipes and fittings, for example to tighten or loosen threaded plumbing pipes.
+              <span class="src">[Source: pipe_wrench.webp | image description]</span>
+            </div>
+          </div>
+
 
         </div>
 
@@ -470,6 +494,7 @@
           <button type="button" data-go="jsx" aria-pressed="false">jsx</button>
           <button type="button" data-go="json" aria-pressed="false">json</button>
           <button type="button" data-go="jpg" aria-pressed="false">jpg</button>
+          <button type="button" data-go="webp" aria-pressed="false">webp</button>
         </div>
       </div>
     </div>
@@ -618,7 +643,7 @@ ollama pull qwen3-vl:8b        # photos and charts</pre>
         <div><dt>Presentations</dt><dd>PowerPoint (PPTX), including tables and speaker notes</dd></div>
         <div><dt>Code</dt><dd>Python, JavaScript, TypeScript, Java, Go, C, C++, SQL and more</dd></div>
         <div><dt>Config and logs</dt><dd>JSON, YAML, TOML, XML, log files</dd></div>
-        <div><dt>Images and scans</dt><dd>JPG, PNG, TIFF, BMP, WEBP and scanned PDFs: text read with Tesseract. Photos without text described by a local image model.</dd></div>
+        <div><dt>Images and scans</dt><dd>JPG, PNG, TIFF, BMP, WEBP and scanned PDFs: text read with Tesseract. Photos without text described by an image model, offline or online.</dd></div>
       </dl>
     </section>
     <section id="faq" aria-labelledby="faq-title">
