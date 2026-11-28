@@ -58,17 +58,22 @@ LOW_MEMORY = 0 < RAM_GB <= 9  # 8 GB computers (they report a little under 8)
 CONTEXT_CHOICES = ("8192", "16384")
 # Image model for photos without text (products, charts, scenes). Runs only on this computer.
 VISION_CHOICES = ("off", "qwen3-vl:4b", "qwen3-vl:8b")
-VISION_DEFAULT = "qwen3-vl:8b" if RAM_GB >= 15 else "qwen3-vl:4b"
+# Lighter models suggested (with a warning in Settings) when the defaults are too heavy for this computer.
+LIGHT_MODELS = {"ollama_chat_model": "llama3.2:3b", "ollama_context": "8192", "ollama_vision_model": "qwen3-vl:4b"}
 
 DEFAULT_SETTINGS = {
-    "provider": "nvidia",                     # "nvidia" (cloud) or "ollama" (local)
+    # The desktop app is offline and private by default: every model runs on this computer through
+    # Ollama. Online AI (NVIDIA) is an opt-in in Settings. The web version has no Ollama, so it
+    # keeps NVIDIA (its key comes from the server's environment).
+    "provider": "ollama" if DESKTOP else "nvidia",   # "ollama" (local) or "nvidia" (cloud)
     "nvidia_api_key": "",
+    "nvidia_vision": "on",                    # online image analysis; "off" keeps photos on this computer
     "ollama_url": "http://localhost:11434",
     "ollama_embed_model": "nomic-embed-text",
-    # 8 GB computers: the 3B model with an 8K window fits in memory; 8B with 16K does not.
-    "ollama_chat_model": "llama3.2:3b" if LOW_MEMORY else "llama3.1:8b",
-    "ollama_context": "8192" if LOW_MEMORY else "16384",   # tokens Ollama keeps in memory per answer
-    "ollama_vision_model": VISION_DEFAULT,   # "off" turns photo analysis off
+    "ollama_chat_model": "llama3.1:8b",
+    # A smaller window on 8 GB computers keeps Llama 3.1 8B at about 6 GB instead of 7.5 GB.
+    "ollama_context": "8192" if LOW_MEMORY else "16384",
+    "ollama_vision_model": "qwen3-vl:8b",     # "off" turns photo analysis off
 }
 _lock = threading.Lock()
 
@@ -95,7 +100,9 @@ def save_settings(changes: dict) -> dict:
             if key in changes and changes[key] is not None:
                 current[key] = str(changes[key]).strip()
         if current["provider"] not in ("nvidia", "ollama"):
-            current["provider"] = "nvidia"
+            current["provider"] = DEFAULT_SETTINGS["provider"]
+        if current["nvidia_vision"] not in ("on", "off"):
+            current["nvidia_vision"] = "on"
         if current["ollama_context"] not in CONTEXT_CHOICES:
             current["ollama_context"] = DEFAULT_SETTINGS["ollama_context"]
         if current["ollama_vision_model"] not in VISION_CHOICES:
@@ -119,9 +126,11 @@ def public_settings() -> dict:
     s["nvidia_key_hint"] = f"…{key[-4:]}" if len(key) >= 8 else ""
     s["ram_gb"] = round(RAM_GB, 1)
     s["low_memory"] = LOW_MEMORY
-    s["recommended"] = {"ollama_chat_model": DEFAULT_SETTINGS["ollama_chat_model"],
-                        "ollama_context": DEFAULT_SETTINGS["ollama_context"],
-                        "ollama_vision_model": DEFAULT_SETTINGS["ollama_vision_model"]}
+    s["recommended"] = dict(LIGHT_MODELS) if LOW_MEMORY else {
+        "ollama_chat_model": DEFAULT_SETTINGS["ollama_chat_model"],
+        "ollama_context": DEFAULT_SETTINGS["ollama_context"],
+        "ollama_vision_model": DEFAULT_SETTINGS["ollama_vision_model"]}
+    s["defaults"] = {k: DEFAULT_SETTINGS[k] for k in ("ollama_chat_model", "ollama_context", "ollama_vision_model", "ollama_embed_model")}
     return s
 
 

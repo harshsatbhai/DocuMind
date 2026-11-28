@@ -24,6 +24,24 @@ struct Backend {
 
 /// Port and token of the local backend. Waits up to 90 s, because the first start of a
 /// single-file backend unpacks itself, which can take a while on slower machines.
+/// Opens a web page in the user's default browser. Only a few known sites are allowed, so the
+/// page inside the app can't be used to open arbitrary links or programs.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    const ALLOWED: [&str; 3] = ["https://build.nvidia.com", "https://ollama.com", "https://documind-desktop.onrender.com"];
+    let ok = ALLOWED.iter().any(|site| url == *site || url.starts_with(&format!("{site}/")));
+    if !ok || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '&' && cfg!(windows)) {
+        return Err("This link can't be opened from DocuMind.".into());
+    }
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
+    result.map(|_| ()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn backend_info(state: tauri::State<'_, Backend>) -> Result<Value, String> {
     for _ in 0..900 {
@@ -99,7 +117,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(Backend::default())
-        .invoke_handler(tauri::generate_handler![backend_info])
+        .invoke_handler(tauri::generate_handler![backend_info, open_link])
         .setup(|app| {
             if let Err(err) = start_backend(app) {
                 *app.state::<Backend>().error.lock().unwrap() =

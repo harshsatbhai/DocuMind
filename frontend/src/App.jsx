@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, User, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, User, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
 
@@ -172,6 +172,185 @@ function WindowControls() {
   );
 }
 
+// Opens a web page in the user's browser (desktop: through the app shell, which only allows
+// a few known sites).
+const openLink = async (url) => {
+  if (isDesktop) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('open_link', { url });
+      return;
+    } catch { /* fall through */ }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+};
+
+function CopyCommand({ text }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-center gap-2 mt-1">
+      <code className="flex-1 min-w-0 px-2 py-1.5 rounded-md bg-gray-900 text-gray-100 text-xs overflow-x-auto whitespace-nowrap">{text}</code>
+      <button type="button"
+              onClick={async () => { try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* ignore */ } }}
+              className="shrink-0 px-2 py-1.5 text-xs font-medium rounded-md bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-200 focus:outline-none">
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  );
+}
+
+const StepState = ({ done }) => done
+  ? <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400 shrink-0 mt-0.5" aria-label="Done" />
+  : <Circle className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" aria-label="To do" />;
+
+// Approximate download sizes (GB) for the setup checklist.
+const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'llama3.2:3b': 2.0, 'llama3.1:8b': 4.9, 'qwen3-vl:4b': 3.3, 'qwen3-vl:8b': 6.1 };
+
+// Offline setup: is Ollama running, and which of the three models are downloaded.
+function OllamaSetup({ test, busy, onCheck }) {
+  const running = test && test.code !== 'ollama_unreachable' && test.provider === 'ollama';
+  const models = (test && test.models) || [];
+  const missing = models.filter(m => !m.installed).map(m => m.model);
+  const ready = running && missing.length === 0;
+  const toGet = running ? missing : (models.length ? models.map(m => m.model) : ['nomic-embed-text', 'llama3.1:8b', 'qwen3-vl:8b']);
+  const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
+  return (
+    <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-3 mb-4">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <strong className="text-sm text-gray-900 dark:text-gray-100">{ready ? 'Offline AI is ready' : 'Set up offline AI'}</strong>
+        <button type="button" onClick={onCheck} disabled={busy}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 focus:outline-none">
+          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> {busy ? 'Checking…' : 'Check again'}
+        </button>
+      </div>
+      {!test ? (
+        <p className="text-xs text-gray-500">Checking Ollama…</p>
+      ) : (
+        <ol className="space-y-2 text-xs text-gray-700 dark:text-gray-300">
+          <li className="flex gap-2">
+            <StepState done={running} />
+            <div className="flex-1">
+              Install the Ollama app and open it.
+              {!running && (
+                <button type="button" onClick={() => openLink('https://ollama.com/download')}
+                        className="ml-1 inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline focus:outline-none">
+                  Download Ollama <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </li>
+          <li className="flex gap-2">
+            <StepState done={running && missing.length === 0} />
+            <div className="flex-1 min-w-0">
+              Download the models (one time, about {sizeGB} GB). In Terminal{navigator.userAgent.includes('Windows') ? ' or PowerShell' : ''}, run:
+              {running && models.length > 0 && (
+                <ul className="mt-1 space-y-0.5">
+                  {models.map(m => (
+                    <li key={m.model} className="flex items-center gap-1.5">
+                      <span className={m.installed ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{m.installed ? '✓' : '•'}</span>
+                      {m.role}: <code>{m.model}</code>{m.installed ? '' : ' (not downloaded)'}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {(!running || missing.length > 0) && (
+                <CopyCommand text={toGet.map(m => `ollama pull ${m}`).join(' && ')} />
+              )}
+            </div>
+          </li>
+        </ol>
+      )}
+      {!ready && test && (
+        <p className="mt-2 text-xs text-gray-500">No need to restart DocuMind: click Check again when the downloads finish.</p>
+      )}
+    </div>
+  );
+}
+
+// Online AI: how to get an NVIDIA API key, paste it, done.
+const NVIDIA_KEY_PATTERN = /^nvapi-[A-Za-z0-9_-]{20,}$/;
+function NvidiaSettings({ form, setForm, test, busy, onTest }) {
+  const key = (form.nvidia_api_key || '').trim();
+  const typedKey = key.length > 0;
+  const looksRight = NVIDIA_KEY_PATTERN.test(key);
+  const hasKey = form.nvidia_key_set || typedKey;
+  // Test the key as soon as a complete one is pasted.
+  useEffect(() => {
+    if (!looksRight) return;
+    const t = setTimeout(() => onTest(), 400);
+    return () => clearTimeout(t);
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const field = "mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm font-mono focus:outline-none focus:border-blue-500";
+  return (
+    <div className="space-y-3 mb-4">
+      {!form.nvidia_key_set && (
+        <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-3">
+          <strong className="block text-sm text-gray-900 dark:text-gray-100 mb-2">Get a free NVIDIA API key</strong>
+          <ol className="list-decimal pl-5 space-y-1.5 text-xs text-gray-700 dark:text-gray-300">
+            <li>
+              Open NVIDIA's AI site and sign in, or create a free account.
+              <button type="button" onClick={() => openLink('https://build.nvidia.com/')}
+                      className="ml-1 inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline focus:outline-none">
+                Open build.nvidia.com <ExternalLink className="w-3 h-3" />
+              </button>
+            </li>
+            <li>Open any model, for example search for "Nemotron", and click <strong>Get API Key</strong>, then <strong>Generate Key</strong>.</li>
+            <li>Copy the key. It starts with <code>nvapi-</code>.</li>
+            <li>Paste it below. DocuMind checks it straight away.</li>
+          </ol>
+        </div>
+      )}
+
+      <label className="block text-sm text-gray-700 dark:text-gray-300">
+        NVIDIA API key
+        <input
+          type="password"
+          value={form.nvidia_api_key || ''}
+          onChange={e => setForm(f => ({ ...f, nvidia_api_key: e.target.value.trim() }))}
+          placeholder={form.nvidia_key_set ? `Saved key ${form.nvidia_key_hint}. Paste a new one to replace it.` : 'Paste your key: nvapi-…'}
+          className={field}
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </label>
+      {typedKey && !looksRight && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">NVIDIA keys start with <code>nvapi-</code> and are about 70 characters long. Check that you copied all of it.</p>
+      )}
+      {busy && hasKey && <p className="text-xs text-gray-500">Checking the key with NVIDIA…</p>}
+      {!busy && test && test.provider === 'nvidia' && (
+        test.ok
+          ? <p className="text-xs rounded-lg p-2 text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-900/20">
+              {typedKey ? 'The key works. Click Save to use online AI.' : 'Connected to NVIDIA with your saved key.'}
+            </p>
+          : <p className="text-xs rounded-lg p-2 text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20">
+              {test.code === 'bad_key' ? 'NVIDIA rejected this key. Copy it again from build.nvidia.com, or generate a new one.' : test.message}
+            </p>
+      )}
+
+      <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+        <input type="checkbox" className="mt-1" checked={(form.nvidia_vision || 'on') === 'on'}
+               onChange={e => setForm(f => ({ ...f, nvidia_vision: e.target.checked ? 'on' : 'off' }))} />
+        <span>
+          Analyze photos and chart screenshots online
+          <span className="block text-xs text-gray-500 dark:text-gray-400">Photos without text are sent to NVIDIA to be described. Turn off to keep photos on this computer.</span>
+        </span>
+      </label>
+
+      <details className="text-xs text-gray-500 dark:text-gray-400">
+        <summary className="cursor-pointer">Online models DocuMind uses</summary>
+        <ul className="mt-1 space-y-0.5 pl-1">
+          <li>Answers: Nemotron 3 Ultra</li>
+          <li>Search (embeddings): Nemotron 3.5 Embed 1B</li>
+          <li>Image analysis: Nemotron Nano 12B VL, or Llama 4 Maverick if it's unavailable</li>
+        </ul>
+      </details>
+      <p className="text-xs text-gray-500 dark:text-gray-400">
+        With online AI, your document text, questions and (if turned on) photos are sent to NVIDIA. Your files and chats stay stored on this computer.
+      </p>
+    </div>
+  );
+}
+
 function OllamaSettings({ form, setForm }) {
   const presets = OLLAMA_CHAT_MODELS.map(m => m.id);
   const [custom, setCustom] = useState(!presets.includes(form.ollama_chat_model));
@@ -188,6 +367,9 @@ function OllamaSettings({ form, setForm }) {
   const visionTooHeavy = ram > 0 && visionNeed !== null && visionNeed > ram - 3.5;
   const field = "mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
   const recModel = OLLAMA_CHAT_MODELS.find(m => m.id === rec.ollama_chat_model);
+  const defaults = form.defaults || {};
+  // "(default)" marks DocuMind's defaults; on 8 GB computers the lighter choice is marked too.
+  const tag = (id, key) => id === defaults[key] ? ' (default)' : (form.low_memory && id === rec[key] ? ' (lighter, for this computer)' : '');
   const recCtx = CONTEXT_OPTIONS.find(c => c.id === rec.ollama_context);
 
   return (
@@ -205,7 +387,7 @@ function OllamaSettings({ form, setForm }) {
         >
           {OLLAMA_CHAT_MODELS.map(m => (
             <option key={m.id} value={m.id}>
-              {m.label}: {m.note}{m.id === rec.ollama_chat_model ? ' (recommended)' : ''}
+              {m.label}: {m.note}{tag(m.id, 'ollama_chat_model')}
             </option>
           ))}
           <option value="__custom">Another Ollama model…</option>
@@ -224,7 +406,7 @@ function OllamaSettings({ form, setForm }) {
         <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
           {CONTEXT_OPTIONS.map(c => (
             <option key={c.id} value={c.id}>
-              {c.label}: {c.note}{c.id === rec.ollama_context ? ' (recommended)' : ''}
+              {c.label}: {c.note}{tag(c.id, 'ollama_context')}
             </option>
           ))}
         </select>
@@ -235,7 +417,7 @@ function OllamaSettings({ form, setForm }) {
         <select className={field} value={form.ollama_vision_model || 'off'} onChange={e => set('ollama_vision_model', e.target.value)}>
           {OLLAMA_VISION_MODELS.map(m => (
             <option key={m.id} value={m.id}>
-              {m.label}: {m.note}{m.id === rec.ollama_vision_model ? ' (recommended)' : ''}
+              {m.label}: {m.note}{tag(m.id, 'ollama_vision_model')}
             </option>
           ))}
           <option value="off">Off: only read text in images</option>
@@ -260,10 +442,10 @@ function OllamaSettings({ form, setForm }) {
           <strong className="block mb-1">Photos will be analyzed slowly on this computer.</strong>
           {vision.label} needs about {visionNeed.toFixed(1)} GB, more than is free next to your system and other apps.
           Expect the CPU near full load and each photo taking minutes.
-          {rec.ollama_vision_model && rec.ollama_vision_model !== vision.id && ` ${OLLAMA_VISION_MODELS.find(m => m.id === rec.ollama_vision_model)?.label} is recommended for this computer.`}
+          {rec.ollama_vision_model && rec.ollama_vision_model !== vision.id && ` ${OLLAMA_VISION_MODELS.find(m => m.id === rec.ollama_vision_model)?.label} runs well on this computer.`}
           <button type="button" onClick={() => set('ollama_vision_model', rec.ollama_vision_model)}
                   className="block mt-2 font-medium underline focus:outline-none">
-            Use the recommended image model
+            Use the lighter image model
           </button>
         </div>
       )}
@@ -274,13 +456,13 @@ function OllamaSettings({ form, setForm }) {
           {model.label} with a {ctx.label.replace(' tokens', '')} window needs about {need.toFixed(1)} GB, more than is free next to
           your system and other apps. Ollama will run part of the model on the CPU instead: expect the CPU near full load,
           a hot, noisy computer, other apps slowing down, and answers taking minutes instead of seconds.
-          {recModel && recCtx && ` ${recModel.label} with ${recCtx.label.replace(' tokens', '')} is recommended for this computer.`}
+          {recModel && recCtx && ` ${recModel.label} with ${recCtx.label.replace(' tokens', '')} runs well on this computer.`}
           <button
             type="button"
             onClick={() => { setCustom(false); setForm(f => ({ ...f, ollama_chat_model: rec.ollama_chat_model, ollama_context: rec.ollama_context, ollama_vision_model: rec.ollama_vision_model || f.ollama_vision_model })); }}
             className="block mt-2 font-medium underline focus:outline-none"
           >
-            Use the recommended settings
+            Use lighter models for this computer
           </button>
         </div>
       )}
@@ -298,8 +480,7 @@ function OllamaSettings({ form, setForm }) {
       </details>
 
       <p className="text-xs text-gray-500">
-        Install Ollama from ollama.com, then run: <code>ollama pull {form.ollama_embed_model}</code>, <code>ollama pull {form.ollama_chat_model}</code>
-        {vision && <> and <code>ollama pull {vision.id}</code></>}
+        Changed a model? Download it with <code>ollama pull</code> and click Check again above.
       </p>
     </div>
   );
@@ -421,6 +602,11 @@ export default function App() {
         if (st.ok) {
           setAppStatus(st.data);
           if (st.data.desktop && st.data.provider === 'nvidia' && !st.data.nvidia_key_set) openSettings();
+          if (st.data.desktop && st.data.provider === 'ollama') {
+            // Offline is the default: if Ollama or a model is missing, show the setup steps.
+            apiJson('/settings/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+              .then(({ ok, data }) => { if (ok && data && (!data.ok || (data.missing || []).length)) openSettings(data); });
+          }
         }
         const ws = await apiJson('/workspace');
         if (ws.ok && ws.data.session_id) {
@@ -441,32 +627,41 @@ export default function App() {
     })();
   }, []);
 
-  const openSettings = async () => {
-    setSettingsTest(null);
+  // Opens Settings and checks the current AI straight away (offline: which models are downloaded).
+  const openSettings = async (firstTest = null) => {
+    setSettingsTest(firstTest);
     setConfirmDeleteAll(false);
     const { ok, data } = await apiJson('/settings');
-    if (ok) setSettingsForm({ ...data, nvidia_api_key: '' });
+    const form = ok ? { ...data, nvidia_api_key: '' } : settingsForm;
+    if (ok) setSettingsForm(form);
     setShowSettings(true);
+    if (!firstTest && ok && (form.provider === 'ollama' || form.nvidia_key_set)) testSettings(form);
   };
 
-  const settingsPayload = () => {
-    const body = { ...settingsForm };
-    ['nvidia_key_set', 'nvidia_key_hint', 'ram_gb', 'low_memory', 'recommended'].forEach(k => delete body[k]);
+  const settingsPayload = (form = settingsForm) => {
+    const body = { ...form };
+    ['nvidia_key_set', 'nvidia_key_hint', 'ram_gb', 'low_memory', 'recommended', 'defaults'].forEach(k => delete body[k]);
     if (!body.nvidia_api_key) delete body.nvidia_api_key; // empty field = keep the saved key
     return body;
   };
 
-  const testSettings = async () => {
+  const testSettings = async (form = settingsForm) => {
     setSettingsBusy(true);
-    setSettingsTest(null);
     const { data } = await apiJson('/settings/test', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settingsPayload()),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settingsPayload(form)),
     });
     setSettingsTest(data);
     setSettingsBusy(false);
+    return data;
   };
 
   const saveSettings = async () => {
+    // Online AI: only switch once the key is known to work.
+    if (settingsForm.provider === 'nvidia' && !(settingsTest && settingsTest.provider === 'nvidia' && settingsTest.ok)) {
+      const result = await testSettings();
+      if (!result || !result.ok) return;
+    }
+    const switched = appStatus && appStatus.provider !== settingsForm.provider;
     setSettingsBusy(true);
     const { ok, data } = await apiJson('/settings', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settingsPayload()),
@@ -475,7 +670,9 @@ export default function App() {
     if (ok) {
       setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }));
       setShowSettings(false);
-      showToast(data.provider === 'ollama' ? 'Using local AI (Ollama).' : 'Using NVIDIA cloud AI.', 'success');
+      const which = data.provider === 'ollama' ? 'Now using offline AI on this computer.' : 'Now using online AI (NVIDIA).';
+      const reindex = switched && documents.length ? ' Your documents are re-indexed for the new models when you ask your next question.' : '';
+      showToast(`${which} No restart needed.${reindex}`, 'success');
     } else {
       showToast(`Could not save settings: ${data.detail || 'unknown error'}`, 'error');
     }
@@ -859,64 +1056,54 @@ export default function App() {
 
             <div className="grid grid-cols-2 gap-3 mb-5">
               {[
-                { id: 'nvidia', icon: Cloud, title: 'NVIDIA cloud', text: 'Fast, best answers. Needs internet and your API key. Document text is sent to NVIDIA.' },
-                { id: 'ollama', icon: HardDrive, title: 'Local AI (Ollama)', text: 'Private and offline. Needs the Ollama app and downloaded models.' },
+                { id: 'ollama', icon: Lock, title: 'Offline & private', badge: 'Default', text: 'Runs on this computer with Ollama. Nothing you upload or ask leaves it.' },
+                { id: 'nvidia', icon: Cloud, title: 'Online (NVIDIA)', text: 'Faster on older computers, stronger answers. Needs internet and a free API key.' },
               ].map(opt => (
                 <button
                   key={opt.id}
-                  onClick={() => { setSettingsForm(f => ({ ...f, provider: opt.id })); setSettingsTest(null); }}
+                  onClick={() => {
+                    if (settingsForm.provider === opt.id) return;
+                    const next = { ...settingsForm, provider: opt.id };
+                    setSettingsForm(next);
+                    setSettingsTest(null);
+                    if (opt.id === 'ollama' || next.nvidia_key_set) testSettings(next);
+                  }}
                   className={`text-left p-3 rounded-xl border-2 transition-colors focus:outline-none ${settingsForm.provider === opt.id ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-200 dark:border-gray-700 hover:border-gray-300'}`}
                 >
-                  <div className="flex items-center gap-2 font-medium text-sm text-gray-900 dark:text-gray-100"><opt.icon className="w-4 h-4" />{opt.title}</div>
+                  <div className="flex items-center gap-2 font-medium text-sm text-gray-900 dark:text-gray-100">
+                    <opt.icon className="w-4 h-4" />{opt.title}
+                    {opt.badge && <span className="ml-auto text-[10px] font-semibold uppercase tracking-wide text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-900/30 rounded px-1.5 py-0.5">{opt.badge}</span>}
+                  </div>
                   <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{opt.text}</p>
                 </button>
               ))}
             </div>
 
             {settingsForm.provider === 'nvidia' ? (
-              <label className="block text-sm text-gray-700 dark:text-gray-300 mb-4">
-                NVIDIA API key
-                <input
-                  type="password"
-                  value={settingsForm.nvidia_api_key}
-                  onChange={e => setSettingsForm(f => ({ ...f, nvidia_api_key: e.target.value }))}
-                  placeholder={settingsForm.nvidia_key_set ? `Saved key ${settingsForm.nvidia_key_hint} (leave empty to keep)` : 'nvapi-...'}
-                  className="mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500"
-                />
-                <span className="block text-xs text-gray-500 mt-1">Get a free key at build.nvidia.com.</span>
-              </label>
+              <NvidiaSettings form={settingsForm} setForm={setSettingsForm} test={settingsTest} busy={settingsBusy} onTest={() => testSettings()} />
             ) : (
-              <OllamaSettings form={settingsForm} setForm={setSettingsForm} />
+              <>
+                <OllamaSetup test={settingsTest} busy={settingsBusy} onCheck={() => testSettings()} />
+                <OllamaSettings form={settingsForm} setForm={setSettingsForm} />
+              </>
             )}
 
             {appStatus && !appStatus.ocr && (
               <p className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 rounded-lg p-2 mb-4">
-                Tesseract OCR isn't installed, so scanned PDFs and images can't be read. Mac: <code>brew install tesseract</code>
-              </p>
-            )}
-
-            {settingsTest && (
-              <p className={`text-xs rounded-lg p-2 mb-4 ${settingsTest.ok ? 'text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-900/20' : 'text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20'}`}>
-                {settingsTest.ok ? `Connected: ${settingsTest.embed_model} and ${settingsTest.chat_model} are ready.` : settingsTest.message}
-                {settingsTest.ok && settingsTest.vision_model && settingsTest.vision_ready && ` Image model ${settingsTest.vision_model} is ready.`}
-              </p>
-            )}
-            {settingsTest && settingsTest.ok && settingsTest.vision_model && settingsTest.vision_ready === false && (
-              <p className="text-xs rounded-lg p-2 -mt-2 mb-4 text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20">
-                Image model not installed yet, so photos without text can't be analyzed. Run: <code>ollama pull {settingsTest.vision_model}</code>
+                Tesseract OCR isn't installed, so scanned PDFs and text in images can't be read. Mac: <code>brew install tesseract</code>, then restart DocuMind.
               </p>
             )}
 
             <div className="flex justify-between gap-3">
-              <button onClick={testSettings} disabled={settingsBusy} className="px-4 py-2 text-sm font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/20 rounded-lg hover:bg-blue-100 disabled:opacity-50 focus:outline-none">
-                {settingsBusy ? 'Checking…' : 'Test connection'}
-              </button>
+              <span />
               <div className="flex gap-3">
                 <button onClick={() => setShowSettings(false)} className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 focus:outline-none">
                   Cancel
                 </button>
-                <button onClick={saveSettings} disabled={settingsBusy} className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 focus:outline-none">
-                  Save
+                <button onClick={saveSettings}
+                        disabled={settingsBusy || (settingsForm.provider === 'nvidia' && !settingsForm.nvidia_key_set && !settingsForm.nvidia_api_key)}
+                        className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 focus:outline-none">
+                  {settingsForm.provider === 'nvidia' ? 'Save and use online AI' : 'Save'}
                 </button>
               </div>
             </div>
@@ -1007,7 +1194,7 @@ export default function App() {
           
           {isDesktop && (
             <button
-              onClick={openSettings}
+              onClick={() => openSettings()}
               className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-200 hover:text-gray-800 dark:hover:bg-gray-800 dark:hover:text-gray-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
               title="Settings"
               aria-label="Settings"

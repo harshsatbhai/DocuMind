@@ -23,6 +23,10 @@ from .appdata import load_settings
 NVIDIA_URL = os.environ.get("DOCUMIND_NVIDIA_URL", "https://integrate.api.nvidia.com/v1")  # override for tests
 NVIDIA_EMBED_MODEL = "nvidia/nemotron-3.5-embed-1b"
 NVIDIA_CHAT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+# Online image analysis. NVIDIA retires models from time to time, so a second model is tried
+# automatically when the first one is no longer available.
+NVIDIA_VISION_MODELS = ("nvidia/nemotron-nano-12b-v2-vl", "meta/llama-4-maverick-17b-128e-instruct")
+_nvidia_vision_ok = {"model": None}  # the one that answered last, tried first next time
 
 _clients: dict = {}
 _clients_lock = threading.Lock()
@@ -57,6 +61,7 @@ def _config(settings=None) -> dict:
         "provider": "nvidia", "client": _client(NVIDIA_URL, s["nvidia_api_key"]),
         "embed_model": NVIDIA_EMBED_MODEL, "chat_model": NVIDIA_CHAT_MODEL,
         "batch": 128, "parallel": 3, "extra": True, "attempts": 6, "url": NVIDIA_URL,
+        "vision_model": None if s.get("nvidia_vision", "on") == "off" else NVIDIA_VISION_MODELS[0],
     }
 
 
@@ -214,12 +219,47 @@ def _make_room(cfg, using: str, using_ctx: int, other: str, other_ctx: int):
 
 
 def vision_model(settings=None):
-    """The image model to use, or None (NVIDIA cloud, or image analysis turned off)."""
+    """The image model to use, or None when image analysis is turned off."""
     try:
         cfg = _config(settings)
     except AIError:
         return None
-    return cfg.get("vision_model") if cfg["provider"] == "ollama" else None
+    return cfg.get("vision_model")
+
+
+def _nvidia_vision(cfg, messages, num_predict: int) -> str:
+    """NVIDIA's OpenAI-compatible API with images as data URLs. Falls back to the next model
+    when one has been retired (404)."""
+    parts = []
+    for m in messages:
+        content = m["content"]
+        if m.get("images"):
+            content = [{"type": "text", "text": m["content"]}] + [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}} for b64 in m["images"]]
+        parts.append({"role": m["role"], "content": content})
+    order = [_nvidia_vision_ok["model"]] if _nvidia_vision_ok["model"] else []
+    order += [m for m in NVIDIA_VISION_MODELS if m not in order]
+    last = None
+    for model in order:
+        call = lambda: cfg["client"].chat.completions.create(
+            model=model, messages=parts, temperature=0.1, max_tokens=num_predict)
+        try:
+            response = _with_retry(call, "Image analysis", cfg)
+        except AIError as e:
+            if isinstance(e.__cause__, openai.NotFoundError):
+                last = e
+                continue
+            raise
+        _nvidia_vision_ok["model"] = model
+        return (response.choices[0].message.content or "").strip()
+    raise AIError("NVIDIA's image models are not available right now. Try again later, or switch to "
+                  "offline AI in Settings.") from last
+
+
+def _vision(cfg, messages, num_predict: int) -> str:
+    if cfg["provider"] == "nvidia":
+        return _nvidia_vision(cfg, messages, num_predict)
+    return _ollama_vision(cfg, messages, num_predict)
 
 
 def _ollama_vision(cfg, messages, num_predict: int) -> str:
@@ -263,11 +303,11 @@ Only describe what is actually visible. Do not guess prices, exact model numbers
 def describe_image(jpeg: bytes, filename: str, settings=None) -> str:
     """One description per photo, written when it is uploaded; it is embedded and searched like text."""
     cfg = _config(settings)
-    if cfg["provider"] != "ollama" or not cfg.get("vision_model"):
-        raise AIError("Image analysis needs local AI (Ollama) with an image model chosen in Settings.")
+    if not cfg.get("vision_model"):
+        raise AIError("Image analysis is turned off. Turn it on in Settings.")
     messages = [{"role": "user", "content": f"File name: {filename}\n\n{DESCRIBE_PROMPT}",
                  "images": [base64.b64encode(jpeg).decode()]}]
-    text = _ollama_vision(cfg, messages, num_predict=600)
+    text = _vision(cfg, messages, num_predict=600)
     if not text:
         raise AIError("The image model returned an empty description. Try again.")
     return text
@@ -286,11 +326,11 @@ If it is not a chart or a table, describe what it shows and copy any visible tex
 def read_picture(jpeg: bytes, filename: str, where: str, kind: str = "chart", settings=None) -> str:
     """A picture inside a document: read a chart/table's data, or describe a photo."""
     cfg = _config(settings)
-    if cfg["provider"] != "ollama" or not cfg.get("vision_model"):
-        raise AIError("Image analysis needs local AI (Ollama) with an image model chosen in Settings.")
+    if not cfg.get("vision_model"):
+        raise AIError("Image analysis is turned off. Turn it on in Settings.")
     prompt = CHART_PROMPT.format(where=f"{filename}, {where}") if kind == "chart" else f"File: {filename}, {where}\n\n{DESCRIBE_PROMPT}"
     messages = [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]
-    return _ollama_vision(cfg, messages, num_predict=900)
+    return _vision(cfg, messages, num_predict=900)
 
 
 def answer_with_images(system_prompt: str, user_prompt: str, images: list, settings=None) -> str:
@@ -300,30 +340,49 @@ def answer_with_images(system_prompt: str, user_prompt: str, images: list, setti
     messages = [{"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt,
                  "images": [base64.b64encode(data).decode() for _, data in images]}]
-    return _ollama_vision(cfg, messages, num_predict=1500)
+    return _vision(cfg, messages, num_predict=1500)
 
 
 def test_connection(settings: dict) -> dict:
-    """Check the chosen provider end to end with a tiny embedding call."""
+    """Check the chosen provider. For Ollama, also report which of the three models are downloaded,
+    so Settings can show a setup checklist with the exact commands."""
     try:
         cfg = _config(settings)
-        vec = embed(["DocuMind connection test"], kind="query", settings=settings, attempts=1)[0]
-        info = {"ok": True, "provider": cfg["provider"], "embed_model": cfg["embed_model"],
-                "chat_model": cfg["chat_model"], "dimensions": len(vec)}
-        if cfg["provider"] == "ollama":
-            names = [m.id for m in cfg["client"].models.list().data]
-            info["installed_models"] = names
-            missing = [m for m in (cfg["chat_model"],) if not any(n == m or n.startswith(m + ":") for n in names)]
-            if missing:
-                info["ok"] = False
-                info["message"] = f"Chat model not installed. Run: ollama pull {missing[0]}"
-            vm = cfg.get("vision_model")
-            if vm:
-                info["vision_model"] = vm
-                info["vision_ready"] = any(n == vm or n.startswith(vm + ":") for n in names)
-        return info
     except AIError as e:
-        return {"ok": False, "message": str(e)}
-    except Exception as e:  # e.g. Ollama not running
-        hint = " Is Ollama running? Start the Ollama app, then try again." if settings.get("provider") == "ollama" else ""
-        return {"ok": False, "message": f"{type(e).__name__}: {e}.{hint}"}
+        return {"ok": False, "message": str(e), "code": "no_key"}
+    if cfg["provider"] == "ollama":
+        try:
+            names = [m.id for m in cfg["client"].models.list().data]
+        except Exception:
+            return {"ok": False, "provider": "ollama", "code": "ollama_unreachable",
+                    "message": f"Ollama isn't running at {cfg['url']}. Install it from ollama.com and open the Ollama app."}
+        have = lambda m: any(n == m or n.startswith(m + ":") or (":" not in m and n.split(":")[0] == m) for n in names)
+        models = [{"role": "Search (embeddings)", "model": cfg["embed_model"], "installed": have(cfg["embed_model"])},
+                  {"role": "Answers", "model": cfg["chat_model"], "installed": have(cfg["chat_model"])}]
+        if cfg.get("vision_model"):
+            models.append({"role": "Image analysis", "model": cfg["vision_model"], "installed": have(cfg["vision_model"])})
+        missing = [m["model"] for m in models if not m["installed"]]
+        info = {"ok": not missing, "provider": "ollama", "models": models, "missing": missing,
+                "embed_model": cfg["embed_model"], "chat_model": cfg["chat_model"],
+                "vision_model": cfg.get("vision_model"), "vision_ready": have(cfg["vision_model"]) if cfg.get("vision_model") else None}
+        if missing:
+            info["code"] = "models_missing"
+            info["message"] = "Download the missing models: " + "  ".join(f"ollama pull {m}" for m in missing)
+            # Without the search and answer models nothing works; a missing image model only affects photos.
+            info["ok"] = all(m["installed"] for m in models if m["role"] != "Image analysis")
+        if have(cfg["embed_model"]):
+            try:
+                info["dimensions"] = len(embed(["DocuMind connection test"], kind="query", settings=settings, attempts=1)[0])
+            except AIError as e:
+                return {**info, "ok": False, "message": str(e)}
+        return info
+    try:
+        vec = embed(["DocuMind connection test"], kind="query", settings=settings, attempts=1)[0]
+    except AIError as e:
+        code = "bad_key" if "rejected" in str(e) else "unreachable"
+        return {"ok": False, "provider": "nvidia", "code": code, "message": str(e)}
+    except Exception as e:
+        return {"ok": False, "provider": "nvidia", "code": "unreachable", "message": f"{type(e).__name__}: {e}"}
+    return {"ok": True, "provider": "nvidia", "embed_model": cfg["embed_model"], "chat_model": cfg["chat_model"],
+            "vision_model": cfg.get("vision_model"), "vision_ready": bool(cfg.get("vision_model")) or None,
+            "dimensions": len(vec)}

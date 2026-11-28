@@ -124,6 +124,7 @@ class SettingsIn(BaseModel):
     ollama_chat_model: Optional[str] = None
     ollama_context: Optional[str] = None
     ollama_vision_model: Optional[str] = None
+    nvidia_vision: Optional[str] = None
 
 def _desktop_only():
     if not DESKTOP_TOKEN:
@@ -340,6 +341,7 @@ def _photos_to_look_at(results) -> list:
     (best first, at most 3) so the image model can look at them again. Otherwise none."""
     if not results or not ai.vision_model():
         return []
+    online = ai.load_settings()["provider"] == "nvidia"  # memory limits only apply to local models
     is_photo = lambda r: "| image description]" in r["content"].split("\n", 1)[0] and r.get("sha256")
     if not is_photo(results[0]):
         return []
@@ -352,7 +354,7 @@ def _photos_to_look_at(results) -> list:
             name = r["content"].split("\n", 1)[0][len("[Source: "):].split(" | ")[0]
             photos.append((name, data))
             seen.add(r["sha256"])
-        if len(photos) == MAX_PHOTOS_PER_QUESTION:
+        if len(photos) == (3 if online else MAX_PHOTOS_PER_QUESTION):
             break
     return photos
 
@@ -371,7 +373,8 @@ def _retrieve(session_id: str, question: str, doc_ids: list[str]):
     results = storage.search_chunks(session_id, q_emb, doc_ids, model, top_k=15)
     photos = _photos_to_look_at(results)
     # The image model's window is smaller than the chat model's: keep its excerpts short.
-    used = results[:PHOTO_EXCERPTS] if photos else results
+    online = ai.load_settings()["provider"] == "nvidia"
+    used = results[:8 if online else PHOTO_EXCERPTS] if photos else results
     return "\n\n".join(r["content"] for r in used), photos
 
 @app.delete("/session/{session_id}")

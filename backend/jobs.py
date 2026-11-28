@@ -111,10 +111,7 @@ def _describe_photo(job_id, filename, data, sha, reason: NoTextInImage) -> list[
             return [_header(filename, "OCR text from image") + "\n" + reason.text.strip()]
         if reason.ocr_missing:
             raise ValueError(str(reason))
-        if ai.load_settings()["provider"] != "ollama":
-            raise ValueError("No readable text found. To analyze photos without text, switch to local AI "
-                             "(Ollama) in Settings and choose an image model.")
-        raise ValueError("No readable text found. To analyze photos without text, choose an image model in Settings.")
+        raise ValueError("No readable text found. To analyze photos without text, turn on image analysis in Settings.")
     _update(job_id, stage="describing", done=1, total=1)
     jpeg = image_for_vision(data)
     description = ai.describe_image(jpeg, filename)
