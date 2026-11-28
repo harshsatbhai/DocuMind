@@ -28,9 +28,18 @@ struct Backend {
 /// page inside the app can't be used to open arbitrary links or programs.
 #[tauri::command]
 fn open_link(url: String) -> Result<(), String> {
-    const ALLOWED: [&str; 3] = ["https://build.nvidia.com", "https://ollama.com", "https://documind-desktop.onrender.com"];
-    let ok = ALLOWED.iter().any(|site| url == *site || url.starts_with(&format!("{site}/")));
-    if !ok || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '&' && cfg!(windows)) {
+    const ALLOWED: [&str; 4] = [
+        "https://build.nvidia.com",
+        "https://ollama.com",
+        "https://documind-desktop.onrender.com",
+        "https://github.com/harshsatbhai/DocuMind/issues", // "Report a problem"
+    ];
+    let ok = ALLOWED.iter().any(|site| {
+        url == *site || url.starts_with(&format!("{site}/")) || url.starts_with(&format!("{site}?"))
+    });
+    // The URL is passed to the opener as one argument, never through a shell; quotes and spaces
+    // can't appear in it because the page percent-encodes everything it adds.
+    if !ok || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '`') {
         return Err("This link can't be opened from DocuMind.".into());
     }
     #[cfg(target_os = "macos")]

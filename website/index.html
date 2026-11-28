@@ -668,6 +668,11 @@ ollama pull qwen3-vl:8b        # photos and charts</pre>
           <summary>Can my team share documents in DocuMind?</summary>
           <p>Not at the moment. Each copy of DocuMind is personal and keeps its data on one computer.</p>
         </details>
+        <details class="faq-item" id="report">
+          <summary>Something isn't working. How do I report it?</summary>
+          <p>In DocuMind, open Settings and choose <strong>Report a problem</strong>, or use <strong>Report this problem</strong> under an error. It opens a report on GitHub with your DocuMind version, computer and AI mode already filled in, so you only describe what happened. Nothing is sent until you check it and click Submit, and it never includes your documents, chats or API keys.</p>
+          <p>Can't open DocuMind at all? <a href="https://github.com/harshsatbhai/DocuMind/issues/new?template=bug_report.yml" rel="noopener">Report it on GitHub</a> and include your operating system and any error message. You'll need a free GitHub account.</p>
+        </details>
         <details class="faq-item" id="uninstall">
           <summary>How do I uninstall DocuMind?</summary>
           <div class="uninstall-body">
@@ -694,7 +699,7 @@ ollama pull qwen3-vl:8b        # photos and charts</pre>
 
   <footer>
     <span>DocuMind <span id="footer-version"></span></span>
-    <span><a id="footer-releases" href="#">All releases and release notes</a></span>
+    <span><a id="footer-releases" href="#">All releases and release notes</a> · <a href="https://github.com/harshsatbhai/DocuMind/issues/new?template=bug_report.yml" rel="noopener">Report a problem</a></span>
   </footer>
 </div>
 
@@ -834,10 +839,10 @@ ollama pull qwen3-vl:8b        # photos and charts</pre>
     });
   });
 
-  // Links to the uninstall guide open it, wherever they are on the page.
-  function openUninstall() { const d = $("#uninstall"); if (d) { d.open = true; } }
-  if (location.hash === "#uninstall") openUninstall();
-  window.addEventListener("hashchange", () => { if (location.hash === "#uninstall") openUninstall(); });
+  // Links to an FAQ answer (#uninstall, #report) open it, wherever they are on the page.
+  function openFaqFromHash() { const d = location.hash && document.querySelector(`details.faq-item${location.hash}`); if (d) { d.open = true; } }
+  openFaqFromHash();
+  window.addEventListener("hashchange", openFaqFromHash);
   $$(".repo-link").forEach(a => { a.href = configured ? `https://github.com/${GITHUB_REPO}` : RELEASES_PAGE; });
 
   // Hero examples: one per file type, changing every few seconds. The current example drifts

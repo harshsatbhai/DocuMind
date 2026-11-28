@@ -185,6 +185,51 @@ const openLink = async (url) => {
   window.open(url, '_blank', 'noopener,noreferrer');
 };
 
+// "Report a problem": opens a GitHub issue in the browser, pre-filled with facts that help fix
+// it (version, computer, AI mode, the error). Never documents, chats, file names or API keys,
+// and nothing is sent until the user reviews it and clicks Submit on GitHub.
+const REPORT_URL = 'https://github.com/harshsatbhai/DocuMind/issues/new';
+
+const describeComputer = () => {
+  const ua = navigator.userAgent || '';
+  if (/Mac/i.test(ua)) return 'macOS';
+  if (/Windows/i.test(ua)) return 'Windows';
+  if (/Linux/i.test(ua)) return 'Linux';
+  return 'Unknown';
+};
+
+async function reportProblem({ title = '', error = '' } = {}) {
+  let version = 'unknown';
+  try {
+    if (isDesktop) {
+      const { getVersion } = await import('@tauri-apps/api/app');
+      version = await getVersion();
+    } else {
+      version = 'web';
+    }
+  } catch { /* keep "unknown" */ }
+  let computer = describeComputer();
+  let aiMode = '';
+  try {
+    const { ok, data } = await apiJson('/settings');
+    if (ok && data) {
+      if (data.ram_gb) computer += `, ${Math.round(data.ram_gb)} GB memory`;
+      aiMode = data.provider === 'nvidia'
+        ? `Online (NVIDIA), image analysis ${data.nvidia_vision || 'on'}, hide secrets ${data.redact_secrets || 'on'}`
+        : `Offline (Ollama): ${data.ollama_chat_model}, ${data.ollama_context} context, image model ${data.ollama_vision_model}, ${data.ollama_embed_model}`;
+    }
+  } catch { /* the engine may not be running (startup errors) */ }
+  const params = new URLSearchParams({
+    template: 'bug_report.yml',
+    title: `[Problem] ${title}`.trim(),
+    version,
+    system: computer,
+    'ai-mode': aiMode,
+    error: String(error || '').slice(0, 1500),
+  });
+  openLink(`${REPORT_URL}?${params.toString()}`);
+}
+
 function CopyCommand({ text }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -834,10 +879,12 @@ export default function App() {
         return next;
       });
       failed.forEach(f => {
+        const ext = (String(f.filename).match(/\.([A-Za-z0-9]+)$/) || [, 'file'])[1].toLowerCase();
         setMessages(prev => [...prev, {
           id: `msg-${Date.now()}-${Math.random()}`,
           role: 'assistant',
-          content: `I couldn't analyze "${f.filename}". ${f.error}`
+          content: `I couldn't analyze "${f.filename}". ${f.error}`,
+          report: { title: `Couldn't analyze a .${ext} file`, error: `Uploading a .${ext} file failed: ${f.error}` },
         }]);
       });
       if (newDocs.length > 0) {
@@ -1074,6 +1121,14 @@ export default function App() {
                 {String(backendError).split('\n\nDetails:\n')[1]}
               </pre>
             )}
+            <div className="mt-4 flex items-center justify-between gap-3">
+              <span className="text-xs text-gray-500 dark:text-gray-400">Still happens after restarting?</span>
+              <button type="button"
+                      onClick={() => reportProblem({ title: "DocuMind couldn't start", error: String(backendError).replace('\n\nDetails:\n', '\n') })}
+                      className="px-3 py-1.5 text-sm font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/20 rounded-lg hover:bg-blue-100 focus:outline-none">
+                Report this problem
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1145,12 +1200,18 @@ export default function App() {
 
             <div className="mt-6 pt-4 border-t border-gray-200 dark:border-gray-700">
               {!confirmDeleteAll ? (
-                <button
-                  onClick={() => setConfirmDeleteAll(true)}
-                  className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline focus:outline-none"
-                >
-                  Delete all my data
-                </button>
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    onClick={() => setConfirmDeleteAll(true)}
+                    className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline focus:outline-none"
+                  >
+                    Delete all my data
+                  </button>
+                  <button type="button" onClick={() => reportProblem({ title: '' })}
+                          className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
+                    Report a problem <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               ) : (
                 <div className="rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-3" role="alert">
                   <p className="text-sm text-red-800 dark:text-red-300 mb-3">
@@ -1480,6 +1541,13 @@ export default function App() {
                       />
                     )}
                     
+                    {msg.report && (
+                      <button type="button" onClick={() => reportProblem(msg.report)}
+                              className="mt-2 px-1 inline-flex items-center gap-1 text-xs font-medium text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
+                        <AlertTriangle className="w-3.5 h-3.5" /> Report this problem
+                      </button>
+                    )}
+
                     {editingMsgId !== msg.id && msg.role === 'user' && (
                       <div className="flex items-center gap-3 mt-2 px-1">
                         <div className="relative">

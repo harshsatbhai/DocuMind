@@ -1,0 +1,64 @@
+name: Report a problem
+description: Something in DocuMind doesn't work as expected.
+title: "[Problem] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please don't attach your documents, chats or API keys: describe the problem instead.
+        If you opened this from DocuMind, the details at the bottom are already filled in. Check them and remove anything you'd rather not share.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong?
+      placeholder: "I uploaded a 40-page PDF and it stopped at \"Reading page 12 of 40\"."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Settings and choose Offline & private
+        2. Upload a .pptx with charts
+        3. Ask "What were Q3 sales?"
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: DocuMind version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Computer
+      description: Operating system, and memory if you know it.
+      placeholder: "macOS (Apple Silicon), 16 GB"
+    validations:
+      required: true
+  - type: input
+    id: ai-mode
+    attributes:
+      label: AI mode and models
+      placeholder: "Offline (Ollama): llama3.1:8b, qwen3-vl:8b, nomic-embed-text"
+    validations:
+      required: false
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message
+      description: Copy any error text DocuMind showed.
+      render: text
+    validations:
+      required: false
