@@ -125,6 +125,8 @@ class SettingsIn(BaseModel):
     ollama_context: Optional[str] = None
     ollama_vision_model: Optional[str] = None
     nvidia_vision: Optional[str] = None
+    redact_secrets: Optional[str] = None
+    secrets_in_answers: Optional[str] = None
 
 def _desktop_only():
     if not DESKTOP_TOKEN:
@@ -321,6 +323,10 @@ User Input: {question}"""
         else:
             raw_answer = await run_in_threadpool(ai.chat, system_prompt, user_prompt)
         final_answer = clean_llm_response(raw_answer)
+        hider = getattr(raw_answer, "redactor", None)
+        if hider and hider.count:
+            # Online AI answered with placeholders; show masked (default) or real values.
+            final_answer = hider.restore(final_answer, appdata.load_settings()["secrets_in_answers"], html_escape=True)
     except ai.AIError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

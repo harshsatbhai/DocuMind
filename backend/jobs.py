@@ -11,6 +11,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import ai, storage
+from . import redact
 from .parser import NoTextInImage, _header, image_for_vision, parse_file_to_chunks
 
 _jobs: dict[str, dict] = {}
@@ -85,8 +86,10 @@ def _run(job_id, session_id, filename, data):
             _update(job_id, stage="saving")
             storage.insert_document(session_id, doc_id, filename, sha, model, chunks, embeddings)
             chunks_count = len(chunks)
+            hidden = redact.count("\n".join(chunks)) if ai.redacting() else 0
         _update(job_id, status="done", stage="done",
-                doc={"doc_id": doc_id, "filename": filename, "chunks_count": chunks_count})
+                doc={"doc_id": doc_id, "filename": filename, "chunks_count": chunks_count,
+                     "secrets_hidden": hidden if reused is None else 0})
     except Exception as e:
         message = str(e)
         if filename.lower().endswith(IMAGE_EXTS) and "Could not extract any text" in message:

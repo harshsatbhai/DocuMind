@@ -17,7 +17,7 @@ import httpx
 import openai
 from openai import OpenAI
 
-from . import appdata
+from . import appdata, redact
 from .appdata import load_settings
 
 NVIDIA_URL = os.environ.get("DOCUMIND_NVIDIA_URL", "https://integrate.api.nvidia.com/v1")  # override for tests
@@ -54,6 +54,7 @@ def _config(settings=None) -> dict:
             "batch": 32, "parallel": 2, "extra": None, "attempts": 2, "url": base,
             "context": int(s.get("ollama_context") or 16384),
             "vision_model": None if s.get("ollama_vision_model", "off") == "off" else s.get("ollama_vision_model"),
+            "redact": False,  # nothing leaves the computer
         }
     if not s.get("nvidia_api_key"):
         raise AIError("No NVIDIA API key set. Add your key in Settings, or switch to local AI (Ollama).")
@@ -62,7 +63,17 @@ def _config(settings=None) -> dict:
         "embed_model": NVIDIA_EMBED_MODEL, "chat_model": NVIDIA_CHAT_MODEL,
         "batch": 128, "parallel": 3, "extra": True, "attempts": 6, "url": NVIDIA_URL,
         "vision_model": None if s.get("nvidia_vision", "on") == "off" else NVIDIA_VISION_MODELS[0],
+        # Passwords, API keys and card numbers are replaced with placeholders before any text is sent.
+        "redact": s.get("redact_secrets", "on") != "off",
     }
+
+
+def redacting(settings=None) -> bool:
+    """True when text sent to the AI has its secrets hidden (online AI with the setting on)."""
+    try:
+        return _config(settings)["redact"]
+    except AIError:
+        return False
 
 
 def embed_model_id(settings=None) -> str:
@@ -107,6 +118,8 @@ def _prefix(cfg, texts, kind):
 def embed(texts: list[str], kind: str = "passage", progress=None, settings=None, attempts=None) -> list[list[float]]:
     """Embed texts ("passage" for document chunks, "query" for questions)."""
     cfg = _config(settings)
+    if cfg["redact"]:
+        texts = [redact.redact(t) for t in texts]
     texts = _prefix(cfg, texts, kind)
     batches = [texts[i:i + cfg["batch"]] for i in range(0, len(texts), cfg["batch"])]
     results: list = [None] * len(batches)
@@ -161,15 +174,30 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
     return response.json().get("message", {}).get("content", "")
 
 
+class Answer(str):
+    """An answer from online AI, still with placeholders for hidden secrets. .redactor turns
+    them back into masked or real values on this computer (see redact.Redactor.restore)."""
+    redactor = None
+
+
+def _answer(text: str, redactor) -> str:
+    out = Answer(text or "")
+    out.redactor = redactor
+    return out
+
+
 def chat(system_prompt: str, user_prompt: str, settings=None) -> str:
     cfg = _config(settings)
     if cfg["provider"] == "ollama":
         return _ollama_chat(cfg, system_prompt, user_prompt)
+    hider = redact.Redactor() if cfg["redact"] else None
+    if hider:
+        system_prompt, user_prompt = hider.redact(system_prompt), hider.redact(user_prompt)
     completion = _with_retry(lambda: cfg["client"].chat.completions.create(
         model=cfg["chat_model"],
         messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         temperature=0.1, max_tokens=2048), "Answering", cfg)
-    return completion.choices[0].message.content or ""
+    return _answer(completion.choices[0].message.content, hider)
 
 
 # ---------------------------------------------------------------------------
@@ -229,12 +257,13 @@ def vision_model(settings=None):
 
 def _nvidia_vision(cfg, messages, num_predict: int) -> str:
     """NVIDIA's OpenAI-compatible API with images as data URLs. Falls back to the next model
-    when one has been retired (404)."""
+    when one has been retired (404). Text is sent with secrets hidden (pictures can't be)."""
+    hider = redact.Redactor() if cfg["redact"] else None
     parts = []
     for m in messages:
-        content = m["content"]
+        content = hider.redact(m["content"]) if hider else m["content"]
         if m.get("images"):
-            content = [{"type": "text", "text": m["content"]}] + [
+            content = [{"type": "text", "text": content}] + [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}} for b64 in m["images"]]
         parts.append({"role": m["role"], "content": content})
     order = [_nvidia_vision_ok["model"]] if _nvidia_vision_ok["model"] else []
@@ -251,7 +280,7 @@ def _nvidia_vision(cfg, messages, num_predict: int) -> str:
                 continue
             raise
         _nvidia_vision_ok["model"] = model
-        return (response.choices[0].message.content or "").strip()
+        return _answer((response.choices[0].message.content or "").strip(), hider)
     raise AIError("NVIDIA's image models are not available right now. Try again later, or switch to "
                   "offline AI in Settings.") from last
 
@@ -308,6 +337,8 @@ def describe_image(jpeg: bytes, filename: str, settings=None) -> str:
     messages = [{"role": "user", "content": f"File name: {filename}\n\n{DESCRIBE_PROMPT}",
                  "images": [base64.b64encode(jpeg).decode()]}]
     text = _vision(cfg, messages, num_predict=600)
+    if getattr(text, "redactor", None):
+        text = text.redactor.restore(text, "full")  # stored on this computer only
     if not text:
         raise AIError("The image model returned an empty description. Try again.")
     return text
@@ -330,7 +361,8 @@ def read_picture(jpeg: bytes, filename: str, where: str, kind: str = "chart", se
         raise AIError("Image analysis is turned off. Turn it on in Settings.")
     prompt = CHART_PROMPT.format(where=f"{filename}, {where}") if kind == "chart" else f"File: {filename}, {where}\n\n{DESCRIBE_PROMPT}"
     messages = [{"role": "user", "content": prompt, "images": [base64.b64encode(jpeg).decode()]}]
-    return _vision(cfg, messages, num_predict=900)
+    text = _vision(cfg, messages, num_predict=900)
+    return text.redactor.restore(text, "full") if getattr(text, "redactor", None) else text
 
 
 def answer_with_images(system_prompt: str, user_prompt: str, images: list, settings=None) -> str:

@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
@@ -507,6 +508,11 @@ def _table_records(rows, header=None):
 
 
 def _chunk_docx(file_bytes: bytes, filename: str):
+    with _OOXML_LOCK:
+        return _chunk_docx_locked(file_bytes, filename)
+
+
+def _chunk_docx_locked(file_bytes: bytes, filename: str):
     d = docx.Document(io.BytesIO(file_bytes))
     path, blocks = [], []
     for el in d.element.body.iterchildren():
@@ -1099,10 +1105,10 @@ def _iter_pictures(shapes):
 
 
 def _read_slide_pictures(slides, describe, progress):
-    """{slide number: [text of each picture]}. slides: [(n, label, slide)]."""
+    """{slide number: [text of each picture]}. slides: [(n, label, [picture bytes])]."""
     found, where = [], {}
-    for n, label, slide in slides:
-        for blob in _iter_pictures(slide.shapes):
+    for n, label, blobs in slides:
+        for blob in blobs:
             sha = hashlib.sha1(blob).hexdigest()
             where.setdefault(sha, set()).add(n)
             if len(where[sha]) == 1:
@@ -1186,29 +1192,35 @@ def _read_slide_pictures(slides, describe, progress):
     return texts
 
 
+# python-pptx and python-docx parse with shared lxml parsers, which aren't safe to use from two
+# threads at once (two decks indexed together could fail with XML errors). Reading the file is
+# quick, so it's done under a lock; slow work (OCR, the image model) runs after it's released.
+_OOXML_LOCK = threading.Lock()
+
+
 def _chunk_pptx(file_bytes: bytes, filename: str, describe=None, progress=None):
-    prs = pptx.Presentation(io.BytesIO(file_bytes))
+    with _OOXML_LOCK:
+        prs = pptx.Presentation(io.BytesIO(file_bytes))
+        slides = []
+        for n, slide in enumerate(prs.slides, start=1):
+            title = slide.shapes.title.text.strip() if slide.shapes.title is not None and slide.shapes.title.has_text_frame else ""
+            parts = []
+            for shape in slide.shapes:
+                if slide.shapes.title is not None and shape.shape_id == slide.shapes.title.shape_id:
+                    continue
+                parts += _shape_text(shape)
+            parts += [_ChartText(t) for t in _slide_charts(slide)]
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+                notes = slide.notes_slide.notes_text_frame.text.strip()
+                if notes:
+                    parts.append("Speaker notes: " + notes)
+            label = f"slide {n}" + (f": {title}" if title else "")
+            slides.append((n, label, title, parts, list(_iter_pictures(slide.shapes))))
+    pictures = _read_slide_pictures([(n, label, blobs) for n, label, _, _, blobs in slides], describe, progress)
     chunks, splitter = [], _prose_splitter()
-    slides = []
-    for n, slide in enumerate(prs.slides, start=1):
-        title = slide.shapes.title.text.strip() if slide.shapes.title is not None and slide.shapes.title.has_text_frame else ""
-        slides.append((n, f"slide {n}" + (f": {title}" if title else ""), slide))
-    pictures = _read_slide_pictures(slides, describe, progress)
-    for n, slide in enumerate(prs.slides, start=1):
-        title = slide.shapes.title.text.strip() if slide.shapes.title is not None and slide.shapes.title.has_text_frame else ""
-        parts = []
-        for shape in slide.shapes:
-            if slide.shapes.title is not None and shape.shape_id == slide.shapes.title.shape_id:
-                continue
-            parts += _shape_text(shape)
-        parts += [_ChartText(t) for t in _slide_charts(slide)]
+    for n, label, title, parts, _ in slides:
         charts = [p for p in parts if isinstance(p, _ChartText)]
         parts = [p for p in parts if not isinstance(p, _ChartText)]
-        if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
-            notes = slide.notes_slide.notes_text_frame.text.strip()
-            if notes:
-                parts.append("Speaker notes: " + notes)
-        label = f"slide {n}" + (f": {title}" if title else "")
         for chart in charts:
             chunks += _chart_chunks(chart, filename, label)
         for picture in pictures.get(n, []):

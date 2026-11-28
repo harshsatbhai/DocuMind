@@ -68,6 +68,8 @@ DEFAULT_SETTINGS = {
     "provider": "ollama" if DESKTOP else "nvidia",   # "ollama" (local) or "nvidia" (cloud)
     "nvidia_api_key": "",
     "nvidia_vision": "on",                    # online image analysis; "off" keeps photos on this computer
+    "redact_secrets": "on",                   # online: hide passwords, API keys and card numbers from NVIDIA
+    "secrets_in_answers": "masked",           # "masked" (••••mPq3) or "full": how hidden values show in answers
     "ollama_url": "http://localhost:11434",
     "ollama_embed_model": "nomic-embed-text",
     "ollama_chat_model": "llama3.1:8b",
@@ -103,6 +105,10 @@ def save_settings(changes: dict) -> dict:
             current["provider"] = DEFAULT_SETTINGS["provider"]
         if current["nvidia_vision"] not in ("on", "off"):
             current["nvidia_vision"] = "on"
+        if current["redact_secrets"] not in ("on", "off"):
+            current["redact_secrets"] = "on"
+        if current["secrets_in_answers"] not in ("masked", "full"):
+            current["secrets_in_answers"] = "masked"
         if current["ollama_context"] not in CONTEXT_CHOICES:
             current["ollama_context"] = DEFAULT_SETTINGS["ollama_context"]
         if current["ollama_vision_model"] not in VISION_CHOICES:

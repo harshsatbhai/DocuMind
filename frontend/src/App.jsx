@@ -336,6 +336,34 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         </span>
       </label>
 
+      <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-3 space-y-2">
+        <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
+          <input type="checkbox" className="mt-1" checked={(form.redact_secrets || 'on') === 'on'}
+                 onChange={e => setForm(f => ({ ...f, redact_secrets: e.target.checked ? 'on' : 'off' }))} />
+          <span>
+            Hide passwords, API keys and card numbers from NVIDIA
+            <span className="block text-xs text-gray-500 dark:text-gray-400">
+              They're replaced with placeholders like <code>[STRIPE_SECRET_KEY live, ending mPq3]</code> before anything is sent.
+              The real values never leave this computer.
+            </span>
+          </span>
+        </label>
+        {(form.redact_secrets || 'on') === 'on' && (
+          <label className="block text-sm text-gray-700 dark:text-gray-300 pl-6">
+            In answers, show hidden values as
+            <select className="mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500"
+                    value={form.secrets_in_answers || 'masked'}
+                    onChange={e => setForm(f => ({ ...f, secrets_in_answers: e.target.value }))}>
+              <option value="masked">Masked, e.g. sk_live_••••mPq3 or card ••••4242 (default)</option>
+              <option value="full">Full values, filled in on this computer</option>
+            </select>
+            <span className="block mt-1 text-xs text-gray-500 dark:text-gray-400">
+              Either way NVIDIA only sees placeholders. Full values are added to the answer after it arrives, and are kept in your chat history.
+            </span>
+          </label>
+        )}
+      </div>
+
       <details className="text-xs text-gray-500 dark:text-gray-400">
         <summary className="cursor-pointer">Online models DocuMind uses</summary>
         <ul className="mt-1 space-y-0.5 pl-1">
@@ -808,7 +836,9 @@ export default function App() {
         }]);
       });
       if (newDocs.length > 0) {
-        showToast(`Successfully indexed ${newDocs.length} document(s).`, 'success');
+        const hidden = finished.reduce((n, j) => n + ((j.doc && j.doc.secrets_hidden) || 0), 0);
+        const note = hidden ? ` ${hidden} password${hidden === 1 ? '' : 's'}, key${hidden === 1 ? '' : 's'} or card number${hidden === 1 ? '' : 's'} hidden from NVIDIA.` : '';
+        showToast(`Successfully indexed ${newDocs.length} document(s).${note}`, 'success');
       } else if (failed.length > 0) {
         showToast(`Couldn't index ${failed.length === 1 ? `"${failed[0].filename}"` : `${failed.length} files`}.`, 'error');
       }
