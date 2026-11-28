@@ -317,6 +317,11 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         <p className="text-xs text-amber-700 dark:text-amber-400">NVIDIA keys start with <code>nvapi-</code> and are about 70 characters long. Check that you copied all of it.</p>
       )}
       {busy && hasKey && <p className="text-xs text-gray-500">Checking the key with NVIDIA…</p>}
+      {!busy && test && test.provider === 'nvidia' && test.ok && (form.nvidia_vision || 'on') === 'on' && test.vision_ready === false && (
+        <p className="text-xs rounded-lg p-2 text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20">
+          NVIDIA has no image model available for your key right now, so photos without text can't be analyzed online. Text documents work normally.
+        </p>
+      )}
       {!busy && test && test.provider === 'nvidia' && (
         test.ok
           ? <p className="text-xs rounded-lg p-2 text-green-700 dark:text-green-400 bg-green-50 dark:bg-green-900/20">
@@ -369,7 +374,7 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         <ul className="mt-1 space-y-0.5 pl-1">
           <li>Answers: Nemotron 3 Ultra</li>
           <li>Search (embeddings): Nemotron 3.5 Embed 1B</li>
-          <li>Image analysis: Nemotron Nano 12B VL, or Llama 4 Maverick if it's unavailable</li>
+          <li>Image analysis: Nemotron 3.5 Super VL, or Gemma 3 12B (DocuMind uses whichever NVIDIA currently offers)</li>
         </ul>
       </details>
       <p className="text-xs text-gray-500 dark:text-gray-400">

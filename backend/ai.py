@@ -8,6 +8,7 @@ Embedding is the slow part of indexing, so batches are sent several at a time an
 backoff on rate limits (429), server errors and dropped connections.
 """
 import base64
+import re
 import os
 import threading
 import time
@@ -25,8 +26,42 @@ NVIDIA_EMBED_MODEL = "nvidia/nemotron-3.5-embed-1b"
 NVIDIA_CHAT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 # Online image analysis. NVIDIA retires models from time to time, so a second model is tried
 # automatically when the first one is no longer available.
-NVIDIA_VISION_MODELS = ("nvidia/nemotron-nano-12b-v2-vl", "meta/llama-4-maverick-17b-128e-instruct")
-_nvidia_vision_ok = {"model": None}  # the one that answered last, tried first next time
+# NVIDIA retires models often (both Nemotron Nano 12B VL and Llama 4 Maverick were gone by
+# November 2026), so DocuMind doesn't rely on one name: it reads NVIDIA's public model list and
+# uses the first of these that is offered, in this order of preference.
+NVIDIA_VISION_MODELS = (
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",   # NVIDIA's current vision model (Oct 2026)
+    "google/gemma-3-12b-it",
+    "nvidia/nemotron-nano-12b-v2-vl",           # older names, in case they come back
+    "meta/llama-4-maverick-17b-128e-instruct",
+    "google/gemma-3-4b-it",
+)
+_nvidia_vision_ok = {"model": None}           # the one that answered last, tried first next time
+_nvidia_catalog = {"ids": None, "at": 0.0}    # NVIDIA's model list, refreshed every 6 hours
+_THINK = re.compile(r"<think>.*?</think>\s*", re.S)
+
+
+def _nvidia_models(cfg, fresh=False):
+    """Model ids NVIDIA offers right now, or None if the list can't be read."""
+    if not fresh and _nvidia_catalog["ids"] is not None and time.time() - _nvidia_catalog["at"] < 6 * 3600:
+        return _nvidia_catalog["ids"]
+    try:
+        ids = {m.id for m in cfg["client"].models.list().data}
+    except Exception:
+        return None
+    _nvidia_catalog.update(ids=ids, at=time.time())
+    return ids
+
+
+def nvidia_vision_candidates(cfg, fresh=False):
+    """Image models to try, best first: the last one that worked, then available ones."""
+    available = _nvidia_models(cfg, fresh)
+    order = [m for m in NVIDIA_VISION_MODELS if available is None or m in available]
+    last = _nvidia_vision_ok["model"]
+    if last in order:
+        order.remove(last)
+        order.insert(0, last)
+    return order
 
 _clients: dict = {}
 _clients_lock = threading.Lock()
@@ -266,23 +301,36 @@ def _nvidia_vision(cfg, messages, num_predict: int) -> str:
             content = [{"type": "text", "text": content}] + [
                 {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}} for b64 in m["images"]]
         parts.append({"role": m["role"], "content": content})
-    order = [_nvidia_vision_ok["model"]] if _nvidia_vision_ok["model"] else []
-    order += [m for m in NVIDIA_VISION_MODELS if m not in order]
+    order = nvidia_vision_candidates(cfg)
     last = None
     for model in order:
-        call = lambda: cfg["client"].chat.completions.create(
-            model=model, messages=parts, temperature=0.1, max_tokens=num_predict)
+        # Nemotron models reason step by step unless told not to; describing a photo doesn't need it.
+        extra = {"chat_template_kwargs": {"enable_thinking": False}} if "nemotron" in model else None
+
+        def call(extra=extra, model=model):
+            return cfg["client"].chat.completions.create(
+                model=model, messages=parts, temperature=0.1, max_tokens=num_predict,
+                **({"extra_body": extra} if extra else {}))
         try:
-            response = _with_retry(call, "Image analysis", cfg)
+            try:
+                response = _with_retry(call, "Image analysis", cfg)
+            except openai.BadRequestError as e:
+                if not extra:
+                    raise
+                response = _with_retry(lambda: call(extra=None), "Image analysis", cfg)  # option not supported
         except AIError as e:
             if isinstance(e.__cause__, openai.NotFoundError):
                 last = e
+                _nvidia_catalog["ids"] = None  # the list was out of date: read it again next time
                 continue
             raise
+        except openai.BadRequestError as e:
+            raise AIError(f"NVIDIA couldn't read the image ({model}): {e}") from e
         _nvidia_vision_ok["model"] = model
-        return _answer((response.choices[0].message.content or "").strip(), hider)
-    raise AIError("NVIDIA's image models are not available right now. Try again later, or switch to "
-                  "offline AI in Settings.") from last
+        text = _THINK.sub("", response.choices[0].message.content or "").strip()
+        return _answer(text, hider)
+    raise AIError("None of NVIDIA's image models is available right now. Try again later, or switch "
+                  "to offline AI in Settings.") from last
 
 
 def _vision(cfg, messages, num_predict: int) -> str:
@@ -415,6 +463,11 @@ def test_connection(settings: dict) -> dict:
         return {"ok": False, "provider": "nvidia", "code": code, "message": str(e)}
     except Exception as e:
         return {"ok": False, "provider": "nvidia", "code": "unreachable", "message": f"{type(e).__name__}: {e}"}
+    vision = None
+    if cfg.get("vision_model"):
+        candidates = nvidia_vision_candidates(cfg, fresh=True)  # "Test" always reads the current list
+        vision = candidates[0] if candidates else None
     return {"ok": True, "provider": "nvidia", "embed_model": cfg["embed_model"], "chat_model": cfg["chat_model"],
-            "vision_model": cfg.get("vision_model"), "vision_ready": bool(cfg.get("vision_model")) or None,
+            "vision_model": vision or cfg.get("vision_model"),
+            "vision_ready": (vision is not None) if cfg.get("vision_model") else None,
             "dimensions": len(vec)}
