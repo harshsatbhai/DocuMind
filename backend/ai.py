@@ -36,9 +36,10 @@ NVIDIA_VISION_MODELS = (
     "meta/llama-4-maverick-17b-128e-instruct",
     "google/gemma-3-4b-it",
 )
-_nvidia_vision_ok = {"model": None}           # the one that answered last, tried first next time
+_nvidia_vision_ok = {"model": None}           # the one that answered last (for diagnostics)
 _nvidia_catalog = {"ids": None, "at": 0.0}    # NVIDIA's model list, refreshed every 6 hours
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
+NVIDIA_REASONING_ROOM = 4096   # extra tokens for models that reason before answering
 
 
 def _nvidia_models(cfg, fresh=False):
@@ -54,14 +55,9 @@ def _nvidia_models(cfg, fresh=False):
 
 
 def nvidia_vision_candidates(cfg, fresh=False):
-    """Image models to try, best first: the last one that worked, then available ones."""
+    """Image models to try, best first, among those NVIDIA currently offers."""
     available = _nvidia_models(cfg, fresh)
-    order = [m for m in NVIDIA_VISION_MODELS if available is None or m in available]
-    last = _nvidia_vision_ok["model"]
-    if last in order:
-        order.remove(last)
-        order.insert(0, last)
-    return order
+    return [m for m in NVIDIA_VISION_MODELS if available is None or m in available]
 
 _clients: dict = {}
 _clients_lock = threading.Lock()
@@ -228,11 +224,20 @@ def chat(system_prompt: str, user_prompt: str, settings=None) -> str:
     hider = redact.Redactor() if cfg["redact"] else None
     if hider:
         system_prompt, user_prompt = hider.redact(system_prompt), hider.redact(user_prompt)
-    completion = _with_retry(lambda: cfg["client"].chat.completions.create(
-        model=cfg["chat_model"],
-        messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-        temperature=0.1, max_tokens=2048), "Answering", cfg)
-    return _answer(completion.choices[0].message.content, hider)
+    def ask(max_tokens):
+        return _with_retry(lambda: cfg["client"].chat.completions.create(
+            model=cfg["chat_model"],
+            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+            temperature=0.1, max_tokens=max_tokens), "Answering", cfg)
+    completion = ask(2048)
+    text = _THINK.sub("", completion.choices[0].message.content or "").strip()
+    if not text and completion.choices[0].finish_reason == "length":
+        # A reasoning model used the whole budget thinking: ask again with room for the answer.
+        completion = ask(2048 + NVIDIA_REASONING_ROOM)
+        text = _THINK.sub("", completion.choices[0].message.content or "").strip()
+    if not text:
+        raise AIError("NVIDIA returned an empty answer. Try asking again.")
+    return _answer(text, hider)
 
 
 # ---------------------------------------------------------------------------
@@ -304,12 +309,17 @@ def _nvidia_vision(cfg, messages, num_predict: int) -> str:
     order = nvidia_vision_candidates(cfg)
     last = None
     for model in order:
-        # Nemotron models reason step by step unless told not to; describing a photo doesn't need it.
-        extra = {"chat_template_kwargs": {"enable_thinking": False}} if "nemotron" in model else None
+        # Nemotron models reason step by step before answering. DocuMind asks for no (or low)
+        # reasoning, but NVIDIA's hosted endpoint may ignore that (seen in Nov 2026), and reasoning
+        # tokens count toward max_tokens. So reasoning models get room for both, and an empty
+        # answer moves on to the next model instead of storing an empty description.
+        reasoning = "nemotron" in model
+        extra = {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "low"} if reasoning else None
+        budget = num_predict + (NVIDIA_REASONING_ROOM if reasoning else 0)
 
-        def call(extra=extra, model=model):
+        def call(extra=extra, model=model, budget=budget):
             return cfg["client"].chat.completions.create(
-                model=model, messages=parts, temperature=0.1, max_tokens=num_predict,
+                model=model, messages=parts, temperature=0.1, max_tokens=budget,
                 **({"extra_body": extra} if extra else {}))
         try:
             try:
@@ -326,8 +336,11 @@ def _nvidia_vision(cfg, messages, num_predict: int) -> str:
             raise
         except openai.BadRequestError as e:
             raise AIError(f"NVIDIA couldn't read the image ({model}): {e}") from e
-        _nvidia_vision_ok["model"] = model
         text = _THINK.sub("", response.choices[0].message.content or "").strip()
+        if not text:
+            last = AIError(f"{model} returned only its reasoning, no answer")
+            continue  # e.g. the reasoning used up the token budget: try the next model
+        _nvidia_vision_ok["model"] = model
         return _answer(text, hider)
     raise AIError("None of NVIDIA's image models is available right now. Try again later, or switch "
                   "to offline AI in Settings.") from last
