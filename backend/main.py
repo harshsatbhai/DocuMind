@@ -279,6 +279,7 @@ RULES FOR YOUR IDENTITY AND GENERAL CHAT:
 3. If the user just says greetings (like "hi", "hello") or asks who you are, respond ONLY with your identity as DocuMind and a brief instruction on how to use you. DO NOT list example use cases unless explicitly asked.
 4. ONLY if the user specifically asks for example use cases, provide exactly 3 example use cases from the list below.
 5. If you are answering questions based on provided context, answer accurately using ONLY that context.
+   Exception for photos (excerpts marked "image description", or images attached to the message): you may say what the product or object is and explain what it is typically used for, from general knowledge. Say clearly that the uses are general knowledge, for example "Drills like this are typically used for...". Never guess a brand, model number, price or specifications that are not visible in the photo.
 6. Each context excerpt starts with a line like [Source: file | location]. The location can be a page, slide, sheet and rows, section, or line numbers with function and class names for code. When it helps, say where the answer comes from (for example "in billing.py, lines 40 to 72" or "on page 3"). Do not copy the bracketed line itself.
 7. For code questions, explain what the code does, name the exact functions, classes, variables and files involved, and quote the relevant code when useful.
 
@@ -318,7 +319,7 @@ User Input: {question}"""
             photo_prompt = (f"The images attached to this message are these files, in this order:\n{names}\n"
                             "Look at the images to answer. Excerpts marked 'image description' are earlier notes "
                             "about photos; trust what you see in the attached images over those notes. "
-                            "Say which file each part of your answer comes from.\n\n" + user_prompt)
+                            "Say which file each part of your answer comes from.\n" + PHOTO_ANSWER_GUIDE + "\n\n" + user_prompt)
             raw_answer = await run_in_threadpool(ai.answer_with_images, system_prompt, photo_prompt, photos)
         else:
             raw_answer = await run_in_threadpool(ai.chat, system_prompt, user_prompt)
@@ -336,6 +337,14 @@ User Input: {question}"""
         storage.add_messages(session_id, [("user", question), ("assistant", final_answer)])
     return {"answer": final_answer}
 
+
+# How to answer questions about photos, especially product photos ("What is this? What is it for?").
+PHOTO_ANSWER_GUIDE = """When the question is about what something in a photo is, or what it is for:
+1. Say what it is as specifically as the photo allows (for example "a cordless drill with a battery pack", not just "a tool"). If you are not sure, say what it looks like and the most likely options.
+2. Describe the visible features that matter: parts, controls, ports, materials, colour, size cues and condition.
+3. Explain what it is typically used for and how, from general knowledge, and say that this is general knowledge rather than something shown in the photo.
+4. Name a brand, model or text only if it is visible in the photo, and copy it exactly. Do not guess prices, specifications or model numbers.
+5. If the photo is unclear (blurry, partly hidden, only packaging), say so and what would help (another angle, the label)."""
 
 MAX_PHOTOS_PER_QUESTION = 1 if appdata.LOW_MEMORY else 3   # each photo is ~800 tokens of the image model's window
 PHOTO_EXCERPTS = 5 if appdata.LOW_MEMORY else 8             # text excerpts sent along with photos

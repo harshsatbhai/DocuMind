@@ -381,7 +381,8 @@ def _ollama_vision(cfg, messages, num_predict: int) -> str:
 DESCRIBE_PROMPT = """Describe this image so that someone can later find it and ask questions about it without seeing it.
 Write plain sentences, no markdown, no lists of bullet symbols. Cover, where they apply:
 what the image shows overall (product photo, chart, diagram, scene, screenshot, document photo);
-each main object or product: type, colour, material, shape, size cues, parts and features;
+each main object or product: what it is, as specifically as you can tell (for example "a cordless drill", "a USB-C charger"), then its colour, material, shape, size cues, parts and features;
+for a recognisable product, one sentence on what it is typically used for, starting "Typically used for";
 brand names, labels, numbers or any other text that is visible, copied exactly;
 condition: new, worn, damaged, broken, dirty, and where;
 how many of each thing there are;
