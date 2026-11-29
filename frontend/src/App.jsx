@@ -190,6 +190,8 @@ const openLink = async (url) => {
 // it (version, computer, AI mode, the error). Never documents, chats, file names or API keys,
 // and nothing is sent until the user reviews it and clicks Submit on GitHub.
 const REPORT_URL = 'https://github.com/harshsatbhai/DocuMind/issues/new';
+// "Send feedback": an anonymous Google Form (one response per person; no email collected).
+const FEEDBACK_URL = 'https://forms.gle/YP5ZdeRf3WjQjMK27';
 
 const describeComputer = () => {
   const ua = navigator.userAgent || '';
@@ -1322,10 +1324,16 @@ export default function App() {
                   >
                     Delete all my data
                   </button>
-                  <button type="button" onClick={() => reportProblem({ title: '' })}
-                          className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
-                    Report a problem <ExternalLink className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-4">
+                    <button type="button" onClick={() => openLink(FEEDBACK_URL)}
+                            className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
+                      Send feedback <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                    <button type="button" onClick={() => reportProblem({ title: '' })}
+                            className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
+                      Report a problem <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-3" role="alert">

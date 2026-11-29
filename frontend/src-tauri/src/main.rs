@@ -31,11 +31,12 @@ struct Backend {
 /// page inside the app can't be used to open arbitrary links or programs.
 #[tauri::command]
 fn open_link(url: String) -> Result<(), String> {
-    const ALLOWED: [&str; 4] = [
+    const ALLOWED: [&str; 5] = [
         "https://build.nvidia.com",
         "https://ollama.com",
         "https://documind-desktop.onrender.com",
         "https://github.com/harshsatbhai/DocuMind/issues", // "Report a problem"
+        "https://forms.gle/YP5ZdeRf3WjQjMK27",              // "Send feedback" (anonymous Google Form)
     ];
     let ok = ALLOWED.iter().any(|site| {
         url == *site || url.starts_with(&format!("{site}/")) || url.starts_with(&format!("{site}?"))

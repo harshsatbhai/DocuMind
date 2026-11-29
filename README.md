@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://documind-desktop.onrender.com">Website</a> ·
   <a href="https://github.com/harshsatbhai/DocuMind/releases/latest">Download</a> ·
+  <a href="https://forms.gle/YP5ZdeRf3WjQjMK27">Send feedback</a> ·
   <a href="https://github.com/harshsatbhai/DocuMind/issues/new?template=bug_report.yml">Report a problem</a>
 </p>
 
@@ -103,6 +104,11 @@ cd frontend && npm install && cd ..
 python scripts/build_backend.py
 cd frontend && npm run desktop:dev
 ```
+
+## Feedback
+
+Ideas, likes and dislikes are welcome in the short, anonymous [feedback form](https://forms.gle/YP5ZdeRf3WjQjMK27),
+also under **Send feedback** in the app's Settings.
 
 ## Report a problem
 
