@@ -92,3 +92,13 @@ html.dark .chat-answer :not(pre) > code {
 @media (prefers-reduced-motion: reduce) {
   .logo-breathe { animation: none; }
 }
+
+/* "Update available" card slides down into place once */
+@keyframes update-pop {
+  from { transform: translateY(-12px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.update-pop { animation: update-pop 0.35s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .update-pop { animation: none; }
+}

@@ -36,6 +36,8 @@ computer. If you prefer, you can switch to online models with your own NVIDIA AP
 - **Secrets stay hidden online**: in online mode, API keys, passwords and card numbers are
   replaced before anything is sent, and shown masked in answers (you can change this in Settings).
 - **Your data, your control**: "Delete all my data" in Settings removes everything DocuMind stored.
+- **Updates itself**: when a new version is out, DocuMind offers to install it and restarts.
+  The check only asks GitHub for the newest version number; nothing about your documents is sent.
 
 ## Supported files
 

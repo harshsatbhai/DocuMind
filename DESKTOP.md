@@ -56,6 +56,44 @@ GitHub Release:
 3. `git tag v1.0.0 && git push origin v1.0.0`
 4. Watch it under the repository's **Actions** tab (about 15-25 minutes).
 
+## In-app updates
+
+Installed copies check the newest GitHub Release once at launch (and from Settings > Check for
+updates). When there's a newer version they show "Update available"; Update now downloads it,
+checks its signature, installs it and restarts DocuMind. The release workflow uploads the
+`latest.json` file and signed update bundles that this needs.
+
+**One-time setup** (before the first release with updates):
+
+```bash
+python scripts/setup_updater.py
+```
+
+It creates a signing key in `~/.tauri/documind.key` (choose a password), writes its public key into
+`frontend/src-tauri/tauri.conf.json`, and adds the `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets to GitHub (or tells you what to paste). Commit
+`tauri.conf.json` afterwards.
+
+Keep the key file and password safe. Installed apps only accept updates signed with this key; if
+it's lost, everyone has to download the next version from the website by hand.
+
+**Releasing an update:** raise `"version"` in `tauri.conf.json` (e.g. `1.0.1`), commit, tag
+`v1.0.1` and push the tag. Only copies that already have the updater (versions built after this
+setup) get the pop-up.
+
+**Building installers on your own computer** now also needs the key:
+
+```bash
+export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/documind.key)"
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="your password"
+cd frontend && npm run desktop:build
+```
+
+`npm run desktop:dev` doesn't need it.
+
+On Linux, updates install by themselves for the AppImage. For .deb and .rpm installs, if the update
+can't install, the pop-up offers the download page instead.
+
 ## Download website
 
 `website/` is a static site that always links to the newest GitHub Release.

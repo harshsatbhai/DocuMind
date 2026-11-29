@@ -4,6 +4,9 @@
 # To release: bump "version" in frontend/src-tauri/tauri.conf.json, commit, then
 #   git tag v1.0.0 && git push origin v1.0.0
 # (or run it by hand: GitHub > Actions > "Release DocuMind" > Run workflow)
+#
+# Installed copies of DocuMind find the new version through latest.json in the release and show
+# "Update available". This needs the TAURI_SIGNING_PRIVATE_KEY secrets (scripts/setup_updater.py).
 name: Release DocuMind
 
 on:
@@ -74,6 +77,10 @@ jobs:
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signs the update files, so installed apps only accept updates built here.
+          # Set once with: python scripts/setup_updater.py (see DESKTOP.md, "In-app updates").
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: ./frontend
           tagName: v__VERSION__
@@ -82,3 +89,6 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+          # latest.json tells installed apps about this version (Windows updates use the .exe setup)
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true

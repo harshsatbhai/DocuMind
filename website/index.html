@@ -517,7 +517,7 @@
         <div>
           <h3>Sent to the AI you choose</h3>
           <div class="choice">
-            <p><strong>Offline and private (the default).</strong> The AI runs on your computer with the free Ollama app, so nothing is sent anywhere and it works without internet. DocuMind uses Llama 3.1 8B for answers, Qwen3-VL 8B for photos and nomic-embed-text for search, about 11 GB of one-time downloads. Answers are slower on older computers.</p>
+            <p><strong>Offline and private (the default).</strong> The AI runs on your computer with the free Ollama app, so your documents and questions are never sent anywhere and it works without internet. DocuMind uses Llama 3.1 8B for answers, Qwen3-VL 8B for photos and nomic-embed-text for search, about 11 GB of one-time downloads. Answers are slower on older computers.</p>
           </div>
           <div class="choice">
             <p><strong>Online with NVIDIA (optional).</strong> Faster, stronger answers using your own free NVIDIA API key: paste it in Settings and you're done. Document text, your questions and, if you allow it, photos are sent to NVIDIA. Needs internet.</p>
@@ -631,7 +631,11 @@ ollama pull qwen3-vl:8b        # photos and charts</pre>
         </details>
         <details class="faq-item">
           <summary>Does DocuMind need an internet connection?</summary>
-          <p>Not by default. DocuMind starts offline: after the one-time downloads of Ollama and its models, it works without internet and nothing leaves your computer. If you switch to Online AI in Settings, questions, document text and (if you allow it) photos go to NVIDIA.</p>
+          <p>Not by default. DocuMind starts offline: after the one-time downloads of Ollama and its models, it works without internet and your documents, questions and chats never leave your computer. The only thing DocuMind looks up online is whether a new version exists (when there's a connection). If you switch to Online AI in Settings, questions, document text and (if you allow it) photos go to NVIDIA.</p>
+        </details>
+        <details class="faq-item" id="update">
+          <summary>How do I update DocuMind?</summary>
+          <p>DocuMind checks for a new version each time it starts. When one is out, an "Update available" box appears: choose Update now and DocuMind downloads it, installs it and restarts. Your documents, chats and settings are kept. You can also check any time in Settings with Check for updates. If an update can't install by itself, download the new version from this page and install it over the old one. The check only asks GitHub for the newest version number; nothing about you or your documents is sent.</p>
         </details>
         <details class="faq-item">
           <summary>Where are my documents and chats stored? Can anyone else see them?</summary>

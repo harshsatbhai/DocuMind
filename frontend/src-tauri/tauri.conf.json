@@ -45,6 +45,18 @@
       "hardenedRuntime": false
     },
     "publisher": "Harshwardhan Satbhai",
-    "copyright": "Copyright © 2026 Harshwardhan Satbhai. MIT Licence."
+    "copyright": "Copyright © 2026 Harshwardhan Satbhai. MIT Licence.",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIwREM5ODUxQkJGRTNGMkUKUldRdVAvNjdVWmpjSUd5bHZ3NTMzVHN5YWdHajFtdG1vZlBpRk9tcEtPVmxiUkNjZ3RHU0xSZDcK",
+      "endpoints": [
+        "https://github.com/harshsatbhai/DocuMind/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

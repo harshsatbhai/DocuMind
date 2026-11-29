@@ -3,6 +3,9 @@
 // On start it launches the bundled Python backend (the "sidecar") with the app-data folder, waits
 // for the backend's {"event":"ready","port":..,"token":..} line, and hands port + token to the UI
 // through the `backend_info` command. When the app quits, the backend is stopped.
+//
+// Updates: the updater plugin checks the newest GitHub Release (latest.json) and installs it; the UI
+// calls `stop_backend` first, so on Windows the installer can replace the engine file.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::sync::Mutex;
@@ -49,6 +52,18 @@ fn open_link(url: String) -> Result<(), String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let result = std::process::Command::new("xdg-open").arg(&url).spawn();
     result.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Stops the engine before an update is installed. The engine exits when its pipe closes; the short
+/// wait lets it finish so its files aren't in use while the installer replaces them.
+#[tauri::command]
+async fn stop_backend(state: tauri::State<'_, Backend>) -> Result<(), String> {
+    let child = state.child.lock().unwrap().take();
+    if let Some(child) = child {
+        let _ = child.kill();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -125,8 +140,10 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(Backend::default())
-        .invoke_handler(tauri::generate_handler![backend_info, open_link])
+        .invoke_handler(tauri::generate_handler![backend_info, open_link, stop_backend])
         .setup(|app| {
             if let Err(err) = start_backend(app) {
                 *app.state::<Backend>().error.lock().unwrap() =

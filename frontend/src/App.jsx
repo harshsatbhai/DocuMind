@@ -1,8 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, User, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, User, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
+import { checkForUpdate, installUpdate, restartApp, DOWNLOAD_PAGE } from './updater';
 
 
 // Must match the formats backend/parser.py can read (it rejects anything else).
@@ -564,6 +565,84 @@ function OllamaSettings({ form, setForm }) {
   );
 }
 
+// "Update available" card, top right under the title bar (clear of the chat box). Update now downloads and installs the new version and
+// restarts DocuMind; Later hides it until the next launch.
+function UpdatePrompt({ update, onLater }) {
+  const [phase, setPhase] = useState('ask');        // ask | downloading | installing | failed
+  const [progress, setProgress] = useState(null);   // 0..1, or null while the size is unknown
+  const [engineStopped, setEngineStopped] = useState(false);
+
+  const start = async () => {
+    setPhase('downloading');
+    try {
+      await installUpdate(update, setProgress, () => { setPhase('installing'); setEngineStopped(true); });
+    } catch (err) {
+      console.error('Update failed', err);
+      setPhase('failed');
+    }
+  };
+
+  const button = "px-4 py-2 text-sm font-medium rounded-xl border transition-colors focus:outline-none focus-visible:ring-2";
+  return (
+    <div role="dialog" aria-labelledby="update-title" aria-describedby="update-text"
+         className="fixed top-14 right-5 z-[105] w-[22rem] max-w-[calc(100vw-2.5rem)] rounded-2xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-2xl p-5 update-pop">
+      <div className="flex items-start gap-3">
+        <Logo className="w-10 h-10 shrink-0" />
+        <div className="min-w-0">
+          <h3 id="update-title" className="text-base font-semibold text-gray-900 dark:text-white">
+            {phase === 'failed' ? "Update didn't install" : 'Update available'}
+          </h3>
+          <p id="update-text" className="text-sm text-gray-600 dark:text-gray-300 mt-1">
+            {phase === 'ask' && <>DocuMind {update.version} is ready to install. You have {update.currentVersion}. Your documents, chats and settings are kept.</>}
+            {phase === 'downloading' && <>Downloading DocuMind {update.version}…</>}
+            {phase === 'installing' && <>Installing. DocuMind will restart in a moment.</>}
+            {phase === 'failed' && <>You can download DocuMind {update.version} from the website and install it over this version. Your documents, chats and settings are kept.</>}
+          </p>
+        </div>
+      </div>
+
+      {(phase === 'downloading' || phase === 'installing') && (
+        <div className="mt-4" aria-live="polite">
+          <div className="h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden" role="progressbar"
+               aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress == null ? undefined : Math.round(progress * 100)}>
+            <div className={`h-full rounded-full bg-blue-600 transition-[width] duration-300 ${progress == null && phase === 'downloading' ? 'w-1/3 animate-pulse' : ''}`}
+                 style={progress == null && phase === 'downloading' ? undefined : { width: `${Math.round((phase === 'installing' ? 1 : progress) * 100)}%` }} />
+          </div>
+          {phase === 'downloading' && progress != null && (
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1.5">{Math.round(progress * 100)}%</p>
+          )}
+        </div>
+      )}
+
+      {phase === 'ask' && (
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onLater}
+                  className={`${button} border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-red-100 hover:border-red-200 hover:text-red-700 dark:hover:bg-red-900/30 dark:hover:border-red-800 dark:hover:text-red-300 focus-visible:ring-red-400`}>
+            Later
+          </button>
+          <button type="button" onClick={start}
+                  className={`${button} border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-100 hover:border-blue-300 dark:hover:bg-blue-900/30 focus-visible:ring-blue-500`}>
+            Update now
+          </button>
+        </div>
+      )}
+
+      {phase === 'failed' && (
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={engineStopped ? restartApp : onLater}
+                  className={`${button} border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus-visible:ring-gray-400`}>
+            {engineStopped ? 'Restart DocuMind' : 'Close'}
+          </button>
+          <button type="button" onClick={() => openLink(DOWNLOAD_PAGE)}
+                  className={`${button} inline-flex items-center gap-1.5 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/30 focus-visible:ring-blue-500`}>
+            <Download className="w-4 h-4" /> Download
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [sessionId, setSessionId] = useState(null);
   const [documents, setDocuments] = useState([]);
@@ -605,6 +684,9 @@ export default function App() {
   const [engineReady, setEngineReady] = useState(!isDesktop);
   const [launchText, setLaunchText] = useState('Starting up…');
   const [showScrollFade, setShowScrollFade] = useState(false);
+  const [update, setUpdate] = useState(null);           // a newer version, from the update check
+  const [appVersion, setAppVersion] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -699,11 +781,32 @@ export default function App() {
         const wait = 700 - (Date.now() - shownAt);
         if (wait > 0) await new Promise(r => setTimeout(r, wait));
         setEngineReady(true);
+        // Look for a newer version a few seconds after start, so it never slows the launch.
+        if (isDesktop) setTimeout(() => checkForUpdate().then(u => u && setUpdate(u)).catch(() => {}), 4000);
       } catch (err) {
         if (isDesktop) setBackendError(String(err?.message || err));
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    import('@tauri-apps/api/app').then(({ getVersion }) => getVersion()).then(setAppVersion).catch(() => {});
+  }, []);
+
+  // Settings > "Check for updates"
+  const checkUpdatesNow = async () => {
+    setCheckingUpdate(true);
+    try {
+      const u = await checkForUpdate();
+      if (u) { setUpdate(u); setShowSettings(false); }
+      else setToast({ message: `You have the latest version of DocuMind${appVersion ? ` (${appVersion})` : ''}.`, type: 'success' });
+    } catch {
+      setToast({ message: "Couldn't check for updates. Check your internet connection and try again.", type: 'error' });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   // Opens Settings and checks the current AI straight away (offline: which models are downloaded).
   const openSettings = async (firstTest = null) => {
@@ -1042,6 +1145,8 @@ export default function App() {
       
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
 
+      {update && engineReady && !backendError && <UpdatePrompt update={update} onLater={() => setUpdate(null)} />}
+
       {deleteConfirmId && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-gray-700">
@@ -1199,6 +1304,16 @@ export default function App() {
             </div>
 
             <div className="mt-6 pt-4 border-t border-gray-200 dark:border-gray-700">
+              {isDesktop && (
+                <div className="flex items-center justify-between gap-3 mb-3 text-sm">
+                  <span className="text-gray-500 dark:text-gray-400">DocuMind {appVersion}</span>
+                  <button type="button" onClick={checkUpdatesNow} disabled={checkingUpdate}
+                          className="inline-flex items-center gap-1.5 font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-60 focus:outline-none">
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    {checkingUpdate ? 'Checking…' : 'Check for updates'}
+                  </button>
+                </div>
+              )}
               {!confirmDeleteAll ? (
                 <div className="flex items-center justify-between gap-3">
                   <button
