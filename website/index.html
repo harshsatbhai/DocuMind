@@ -217,7 +217,7 @@
   .faq-item summary::after { content: "+"; font-weight: 400; font-size: 24px; line-height: 1; color: var(--blue-deep); }
   .faq-item[open] summary::after { content: "\2212"; }
   .faq-item p { margin: -4px 0 20px; color: var(--muted); max-width: var(--measure); }
-  .faq-toggle { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 100%; max-width: 760px; margin-top: 14px; padding: 8px 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; transition: color .15s; }
+  .faq-toggle { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; max-width: 760px; margin-top: 14px; padding: 8px 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; transition: color .15s; }
   .faq-toggle:hover { color: var(--ink); }
   .faq-toggle:focus-visible { outline: none; }
   .faq-toggle:focus-visible .faq-toggle-label { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
@@ -733,8 +733,8 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
         </div>
       </div>
       <button type="button" class="faq-toggle" aria-expanded="false" aria-controls="faq-more">
-        <span class="faq-toggle-label">Show more questions</span>
-        <svg class="faq-chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        <span class="faq-toggle-label">Show all questions</span>
+        <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </button>
     </section>
   </main>
@@ -882,14 +882,14 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
   });
 
   // Links to an FAQ answer (#uninstall, #report) open it, wherever they are on the page.
-  // Questions: the first 10 show; the rest open with "Show more questions".
+  // Questions: the first 10 show; the rest open with "Show all questions".
   const faqMore = $("#faq-more"), faqToggle = $(".faq-toggle");
   faqMore.querySelectorAll(".faq-item").forEach((d, i) => d.style.setProperty("--i", i));
   function showMoreFaq(open) {
     faqMore.classList.toggle("is-open", open);
     faqMore.inert = !open;
     faqToggle.setAttribute("aria-expanded", String(open));
-    $(".faq-toggle-label").textContent = open ? "Show fewer questions" : "Show more questions";
+    $(".faq-toggle-label").textContent = open ? "Show fewer questions" : "Show all questions";
   }
   showMoreFaq(false);
   faqToggle.addEventListener("click", () => {
