@@ -214,10 +214,11 @@
   .faq-item { border-bottom: 1px solid var(--rule); }
   .faq-item summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; gap: 20px; padding: 18px 0; font-weight: 600; font-size: 18px; }
   .faq-item summary::-webkit-details-marker { display: none; }
-  .faq-item summary::after { content: "+"; font-weight: 400; font-size: 24px; line-height: 1; color: var(--blue-deep); }
-  .faq-item[open] summary::after { content: "\2212"; }
+  .faq-item summary::after { content: ""; flex: none; width: 20px; height: 20px; margin-top: 2px; background: var(--blue-deep); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 4v16M4 12h16' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 4v16M4 12h16' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform .25s cubic-bezier(.2,.8,.2,1); }
+  .faq-item[open] summary::after { transform: rotate(45deg); }
   .faq-item p { margin: -4px 0 20px; color: var(--muted); max-width: var(--measure); }
-  .faq-toggle { display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; max-width: 760px; margin-top: 14px; padding: 8px 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; transition: color .15s; }
+  .faq-toggle-row { display: flex; justify-content: center; max-width: 760px; margin-top: 14px; }
+  .faq-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 6px 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; transition: color .15s; }
   .faq-toggle:hover { color: var(--ink); }
   .faq-toggle:focus-visible { outline: none; }
   .faq-toggle:focus-visible .faq-toggle-label { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
@@ -235,7 +236,7 @@
     .faq-item[open]::details-content { block-size: auto; }
   }
   .faq-toggle[aria-expanded="true"] .faq-chevron { transform: rotate(180deg); }
-  @media (prefers-reduced-motion: reduce) { .faq-chevron, .faq-more, .faq-item::details-content { transition: none; } .faq-more.is-open .faq-item { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .faq-item summary::after, .faq-chevron, .faq-more, .faq-item::details-content { transition: none; } .faq-more.is-open .faq-item { animation: none; } }
   .uninstall-body { margin: -4px 0 20px; color: var(--muted); max-width: var(--measure); }
   .uninstall-body p { margin: 0 0 12px; }
   .uninstall-body strong { color: var(--ink); }
@@ -732,10 +733,12 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
           </div>
         </div>
       </div>
+      <div class="faq-toggle-row">
       <button type="button" class="faq-toggle" aria-expanded="false" aria-controls="faq-more" aria-label="Show all questions">
         <span class="faq-toggle-label">Show all</span>
         <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </button>
+      </div>
     </section>
   </main>
 
