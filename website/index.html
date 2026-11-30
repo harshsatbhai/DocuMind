@@ -226,7 +226,13 @@
   @media (max-width: 520px) { .uninstall-body dl { grid-template-columns: 1fr; } .uninstall-body dd { margin-bottom: 8px; } }
 
   /* Extras + file types */
-  .extras { display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px; }
+  .extras { display: grid; grid-template-columns: repeat(2, 1fr); gap: 40px; }
+  .model-list { list-style: none; margin: 4px 0 12px; padding: 0; }
+  .model-list li { display: grid; grid-template-columns: 9.5em 1fr; column-gap: 12px; padding: 10px 0; border-top: 1px solid var(--rule); font-size: 15px; }
+  .model-list li:last-child { border-bottom: 1px solid var(--rule); }
+  .model-list strong { grid-row: span 2; font-weight: 600; }
+  .model-list span { color: var(--ink); }
+  .model-list code { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; background: none; padding: 0; }
   .extras h3 { font-size: 19px; margin: 0 0 6px; }
   .extras p { margin: 0 0 8px; color: var(--muted); font-size: 16px; }
   .tag { display: inline-block; font-size: 13px; font-weight: 600; color: var(--ok); margin-bottom: 8px; }
@@ -574,30 +580,23 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
     </section>
 
     <section aria-labelledby="extras-title">
-      <h2 id="extras-title">What else to install</h2>
-      <p class="intro">Ollama runs DocuMind's default offline AI. Tesseract and an NVIDIA key are optional: add them when you need what they do.</p>
+      <h2 id="extras-title">Optional extras</h2>
+      <p class="intro">Not needed for the default offline AI. Add an NVIDIA API key only if you want to use online AI.</p>
       <div class="extras">
-        <div>
-          <span class="tag need">For scanned PDFs and images</span>
-          <h3>Tesseract OCR</h3>
-          <p>Reads text from scans, photos and screenshots.</p>
-          <p>macOS: <code>brew install tesseract</code><br>
-             Linux: <code>sudo apt install tesseract-ocr</code><br>
-             Windows: <a href="https://github.com/UB-Mannheim/tesseract/wiki">installer from UB Mannheim</a></p>
-        </div>
-        <div>
-          <span class="tag need">Needed for the default offline AI</span>
-          <h3>Ollama</h3>
-          <p>Install from <a href="https://ollama.com/download">ollama.com</a>, open it, then download DocuMind's three models (about 11 GB, one time):</p>
-          <pre>ollama pull nomic-embed-text   # search
-ollama pull llama3.1:8b        # answers
-ollama pull qwen3-vl:8b        # photos and charts</pre>
-          <p>DocuMind's Settings shows which of these are still missing, with the command to copy. On an 8 GB computer, Settings also offers lighter models: <code>llama3.2:3b</code> and <code>qwen3-vl:4b</code>.</p>
-        </div>
         <div>
           <span class="tag">Optional, for online AI</span>
           <h3>NVIDIA API key</h3>
           <p>Only if you choose Online. Sign in at <a href="https://build.nvidia.com">build.nvidia.com</a>, open any model, click Get API Key, then Generate Key. Paste the key (it starts with <code>nvapi-</code>) into DocuMind's Settings: it's checked straight away, takes effect without a restart and is saved only on your computer.</p>
+        </div>
+        <div>
+          <h3>One key for all three models</h3>
+          <p>The same key covers every model DocuMind uses online. There's nothing else to sign up for.</p>
+          <ul class="model-list">
+            <li><strong>Answers</strong><span>Nemotron 3 Ultra</span><code>nvidia/nemotron-3-ultra-550b-a55b</code></li>
+            <li><strong>Photos and charts</strong><span>Nemotron 3.5 Super VL</span><code>nvidia/nemotron-3.5-super-vl-120b-a12b</code></li>
+            <li><strong>Search</strong><span>Nemotron 3.5 Embed 1B</span><code>nvidia/nemotron-3.5-embed-1b</code></li>
+          </ul>
+          <p>If NVIDIA retires the photo model, DocuMind switches to the next one available on your key, such as Gemma 3 12B.</p>
         </div>
       </div>
     </section>
@@ -651,7 +650,7 @@ ollama pull qwen3-vl:8b        # photos and charts</pre>
         </details>
         <details class="faq-item">
           <summary>Why aren't my scanned PDFs or photos being read?</summary>
-          <p>Reading text from images needs Tesseract OCR, a free add-on. See <a href="#extras-title">What else to install</a> for the command, then restart DocuMind. Photos without any text, such as product pictures, are read by the image model: Qwen3-VL offline (download it with Ollama), or NVIDIA's image model if you use Online AI.</p>
+          <p>Reading text from images needs Tesseract OCR, a free add-on. On macOS run <code>brew install tesseract</code>, on Linux <code>sudo apt install tesseract-ocr</code>, and on Windows use the <a href="https://github.com/UB-Mannheim/tesseract/wiki">installer from UB Mannheim</a>. Then restart DocuMind. Photos without any text, such as product pictures, are read by the image model: Qwen3-VL offline (download it with Ollama), or NVIDIA's image model if you use Online AI.</p>
         </details>
         <details class="faq-item">
           <summary>How large can my files be?</summary>
