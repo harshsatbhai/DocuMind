@@ -219,10 +219,23 @@
   .faq-item p { margin: -4px 0 20px; color: var(--muted); max-width: var(--measure); }
   .faq-toggle { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 100%; max-width: 760px; margin-top: 14px; padding: 8px 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; transition: color .15s; }
   .faq-toggle:hover { color: var(--ink); }
-  .faq-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 6px; }
+  .faq-toggle:focus-visible { outline: none; }
+  .faq-toggle:focus-visible .faq-toggle-label { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 4px; }
   .faq-chevron { transition: transform .2s; }
+  /* Extra questions: the section grows to its height while the questions fade in one by one */
+  .faq-more { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .45s cubic-bezier(.2,.8,.2,1), opacity .3s ease; }
+  .faq-more.is-open { grid-template-rows: 1fr; opacity: 1; }
+  .faq-more-inner { min-height: 0; overflow: hidden; }
+  .faq-more.is-open .faq-item { animation: faq-in .4s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i, 0) * 45ms + 60ms); }
+  @keyframes faq-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  /* Answers slide open (browsers that can animate to "auto"; others open instantly) */
+  @supports (interpolate-size: allow-keywords) {
+    .faq { interpolate-size: allow-keywords; }
+    .faq-item::details-content { block-size: 0; overflow: hidden; transition: block-size .3s cubic-bezier(.2,.8,.2,1), content-visibility .3s allow-discrete; }
+    .faq-item[open]::details-content { block-size: auto; }
+  }
   .faq-toggle[aria-expanded="true"] .faq-chevron { transform: rotate(180deg); }
-  @media (prefers-reduced-motion: reduce) { .faq-chevron { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .faq-chevron, .faq-more, .faq-item::details-content { transition: none; } .faq-more.is-open .faq-item { animation: none; } }
   .uninstall-body { margin: -4px 0 20px; color: var(--muted); max-width: var(--measure); }
   .uninstall-body p { margin: 0 0 12px; }
   .uninstall-body strong { color: var(--ink); }
@@ -673,14 +686,11 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
           <summary>How large can my files be?</summary>
           <p>There's no fixed limit. A 500-page PDF with a text layer is read in about a second; scanned pages take a few seconds each. Files with very large amounts of text, such as huge CSV exports, take longer to prepare.</p>
         </details>
-        <div class="faq-more" id="faq-more" hidden>
+        <div class="faq-more" id="faq-more" inert>
+          <div class="faq-more-inner">
         <details class="faq-item">
           <summary>Does removing a document delete my original file?</summary>
           <p>No. DocuMind only removes its own copy of the text. Your original files are never changed or deleted.</p>
-        </details>
-        <details class="faq-item">
-          <summary>How do I update DocuMind?</summary>
-          <p>Download the newest version from this page and install it over the old one. Your documents, chats and settings are kept. DocuMind doesn't update itself yet.</p>
         </details>
         <details class="faq-item">
           <summary>Does DocuMind work on phones or tablets?</summary>
@@ -719,6 +729,7 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
              Ollama and Tesseract are separate apps and are uninstalled on their own.</p>
         </div>
         </details>
+          </div>
         </div>
       </div>
       <button type="button" class="faq-toggle" aria-expanded="false" aria-controls="faq-more">
@@ -873,16 +884,18 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
   // Links to an FAQ answer (#uninstall, #report) open it, wherever they are on the page.
   // Questions: the first 10 show; the rest open with "Show more questions".
   const faqMore = $("#faq-more"), faqToggle = $(".faq-toggle");
+  faqMore.querySelectorAll(".faq-item").forEach((d, i) => d.style.setProperty("--i", i));
   function showMoreFaq(open) {
-    faqMore.hidden = !open;
+    faqMore.classList.toggle("is-open", open);
+    faqMore.inert = !open;
     faqToggle.setAttribute("aria-expanded", String(open));
     $(".faq-toggle-label").textContent = open ? "Show fewer questions" : "Show more questions";
   }
   showMoreFaq(false);
   faqToggle.addEventListener("click", () => {
-    const open = faqMore.hidden;
+    const open = !faqMore.classList.contains("is-open");
     showMoreFaq(open);
-    if (!open) faqToggle.scrollIntoView({ block: "nearest" });
+    if (!open && faqToggle.getBoundingClientRect().top < 0) faqToggle.scrollIntoView({ block: "center", behavior: "smooth" });
   });
 
   // A link to one question (e.g. #report) opens it, showing the hidden questions first if needed.
