@@ -732,8 +732,8 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
           </div>
         </div>
       </div>
-      <button type="button" class="faq-toggle" aria-expanded="false" aria-controls="faq-more">
-        <span class="faq-toggle-label">Show all questions</span>
+      <button type="button" class="faq-toggle" aria-expanded="false" aria-controls="faq-more" aria-label="Show all questions">
+        <span class="faq-toggle-label">Show all</span>
         <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </button>
     </section>
@@ -882,14 +882,15 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
   });
 
   // Links to an FAQ answer (#uninstall, #report) open it, wherever they are on the page.
-  // Questions: the first 10 show; the rest open with "Show all questions".
+  // Questions: the first 10 show; the rest open with "Show all".
   const faqMore = $("#faq-more"), faqToggle = $(".faq-toggle");
   faqMore.querySelectorAll(".faq-item").forEach((d, i) => d.style.setProperty("--i", i));
   function showMoreFaq(open) {
     faqMore.classList.toggle("is-open", open);
     faqMore.inert = !open;
     faqToggle.setAttribute("aria-expanded", String(open));
-    $(".faq-toggle-label").textContent = open ? "Show fewer questions" : "Show all questions";
+    faqToggle.setAttribute("aria-label", open ? "Show fewer questions" : "Show all questions");
+    $(".faq-toggle-label").textContent = open ? "Show less" : "Show all";
   }
   showMoreFaq(false);
   faqToggle.addEventListener("click", () => {
