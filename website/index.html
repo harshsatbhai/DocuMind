@@ -186,6 +186,9 @@
   .files { list-style: none; margin: 0; padding: 0; }
   .files li + li { border-top: 1px solid var(--rule); }
   .files a { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 13px 0; text-decoration: none; color: var(--ink); }
+  /* only the name (Apple Silicon, Installer, AppImage…) reacts to the pointer, not the empty space in its row */
+  .files a { pointer-events: none; }
+  .files a .label { pointer-events: auto; }
   .files a:hover .label { color: var(--blue-deep); text-decoration: underline; }
   .files .label { font-weight: 600; }
   .files .detail { display: block; font-size: 14px; color: var(--muted); font-weight: 400; }
