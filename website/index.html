@@ -179,20 +179,14 @@
   .platforms { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; border: 1px solid var(--rule); border-radius: 18px; overflow: hidden; background: var(--sheet); }
   .platform { padding: 28px 28px 30px; border-right: 1px solid var(--rule); }
   .platform:last-child { border-right: 0; }
-  .platform.mine { background: var(--blue-wash); box-shadow: inset 0 0 0 2px var(--blue); border-radius: 18px; position: relative; z-index: 1; }
+  .platform.mine { background: var(--blue-wash); }
   .platform h3 { display: flex; align-items: center; gap: 10px; font-size: 22px; margin: 0 0 4px; letter-spacing: -.01em; }
   .platform h3 svg { width: 22px; height: 22px; }
-  .platform .yours { font-size: 13px; font-weight: 600; color: var(--blue-deep); min-height: 26px; margin: 6px 0 10px; }
-  .platform .yours:not(:empty) { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; background: #fff; border: 1px solid #BFD3FB; border-radius: 999px; }
-  .platform .yours:not(:empty)::before { content: ""; width: 14px; height: 14px; background: var(--blue); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+  .platform .yours { font-size: 13px; font-weight: 600; color: var(--blue-deep); min-height: 1.4em; margin-bottom: 14px; }
   .files { list-style: none; margin: 0; padding: 0; }
   .files li + li { border-top: 1px solid var(--rule); }
   .files a { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 13px 0; text-decoration: none; color: var(--ink); }
   .files a:hover .label { color: var(--blue-deep); text-decoration: underline; }
-  /* the exact file for this computer */
-  .files a.best { margin: 0 -12px; padding: 13px 12px; background: #fff; border-radius: 10px; box-shadow: 0 1px 2px rgba(15,23,42,.06), 0 0 0 1px #D5E1FB; }
-  .files a.best .label { color: var(--blue-deep); }
-  .files li:has(a.best) + li, .files li + li:has(a.best) { border-top-color: transparent; }
   .files .label { font-weight: 600; }
   .files .detail { display: block; font-size: 14px; color: var(--muted); font-weight: 400; }
   .files .size { font-size: 14px; color: var(--muted); white-space: nowrap; }
@@ -280,8 +274,6 @@
     .platforms { grid-template-columns: 1fr; }
     .platform { border-right: 0; border-bottom: 1px solid var(--rule); }
     .platform:last-child { border-bottom: 0; }
-    .platform.mine { order: -1; }
-    .platforms:has(.mine) .platform:last-child:not(.mine) { border-bottom: 0; }
     .split, .extras { grid-template-columns: 1fr; gap: 32px; }
     .top nav { display: none; }
   }
@@ -842,8 +834,6 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
       const box = $(`.platform[data-os="${me.os}"]`);
       box.classList.add("mine");
       $(".yours", box).textContent = "Recommended for this computer";
-      const best = me.asset && $(`a[data-asset="${me.asset}"]`, box);
-      if (best) best.classList.add("best");
       selectTab(me.os);
     } else if (me.os === "mobile") {
       heroLabel.textContent = "See downloads";
