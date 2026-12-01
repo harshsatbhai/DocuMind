@@ -64,6 +64,10 @@
      while the next drifts in from the right. */
   .desk { position: relative; }
   .hero > * { min-width: 0; }
+  /* Text can't be selected, except commands and paths people need to copy (Terminal commands, model names, folders) */
+  body { -webkit-user-select: none; user-select: none; }
+  pre, code { -webkit-user-select: text; user-select: text; }
+  .slides code { -webkit-user-select: none; user-select: none; }
   /* nudge the heading, description and download button slightly lower (side by side layout only) */
   @media (min-width: 901px) { .hero > :first-child { position: relative; top: 20px; } }
   .slides { display: grid; grid-template-columns: minmax(0, 1fr); }
