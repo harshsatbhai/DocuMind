@@ -137,7 +137,8 @@
   .deck .foot { margin-top: auto; font-size: 10px; color: #8A96AC; display: flex; justify-content: space-between; }
 
   /* jsx and json: source code */
-  .code { font-family: var(--mono); font-size: 12px; line-height: 1.75; color: #2B3550; counter-reset: ln var(--from, 0); overflow: hidden; }
+  .sheet { container-type: inline-size; }
+  .code { font-family: var(--mono); font-size: min(12px, calc((100cqi - 52px) / 33)); line-height: 1.75; color: #2B3550; counter-reset: ln var(--from, 0); overflow: hidden; }
   .code div { white-space: pre; padding-right: 6px; counter-increment: ln; }
   .code div::before { content: counter(ln); display: inline-block; width: 26px; margin-right: 12px; text-align: right; color: #A3AEC2; }
   .code .k { color: #7C3AED; } .code .s { color: #0F766E; } .code .f { color: #1D4ED8; } .code .c { color: #B45309; }
@@ -149,7 +150,7 @@
   .slide.play .tray .trace { animation: trace 1.1s .5s both cubic-bezier(.2,.7,.2,1); }
   @keyframes trace { from { stroke-dashoffset: 100; } }
   /* a real photo (webp) with the outline drawn over it */
-  .photo.snap { padding: 12px; }
+  .photo.snap { padding: 12px; min-height: 294px; }
   .photo .pic { position: relative; height: 270px; aspect-ratio: 365 / 547; transform: rotate(-1.5deg); box-shadow: 0 12px 18px -8px rgba(0,0,0,.6); }
   .photo .pic img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 4px; }
   .photo .wide { position: relative; width: 100%; aspect-ratio: 900 / 506; transform: rotate(-1.2deg); box-shadow: 0 12px 18px -8px rgba(0,0,0,.6); }
@@ -285,7 +286,7 @@
     .chart .plot { gap: 4px; padding: 0 2px; }
     .chart .xax { gap: 4px; padding-inline: 2px; }
     .deck .foot { margin-top: 10px; }
-    .code { font-size: 10.5px; }
+    .code { font-size: min(10.5px, calc((100cqi - 34px) / 33)); }
     .code div::before { width: 18px; margin-right: 8px; }
     .grid { font-size: 12px; }
     .grid .r > span { padding-inline: 6px; }
@@ -339,8 +340,10 @@
               <h3>Solar Panel Maintenance Guide</h3>
               <p><mark>The SunCrest inverter carries a warranty of 12 years from the date of installation.</mark></p>
               <p>Panels should be cleaned every 6 weeks using soft water and a non-abrasive brush.</p>
+              <p>A green light on the inverter means it is working normally. A red light means it needs service.</p>
               <div class="line" style="width: 92%"></div>
               <div class="line" style="width: 84%"></div>
+              <div class="line" style="width: 88%"></div>
               <div class="line" style="width: 60%"></div>
             </div>
             <div class="answer">
@@ -399,17 +402,22 @@
 
           <div class="slide" data-type="jsx">
             <div class="sheet">
-              <div class="file"><span>CheckoutButton.jsx</span><span>lines 12-20</span></div>
+              <div class="file"><span>CheckoutButton.jsx</span><span>lines 12-25</span></div>
               <div class="code" style="--from: 11">
                 <div><span class="k">export function</span> <span class="f">CheckoutButton</span>({ cart, onPay }) {</div>
                 <div>  <span class="k">const</span> [busy, setBusy] = <span class="f">useState</span>(<span class="c">false</span>);</div>
                 <div class="hit">  <span class="k">const</span> disabled = busy || cart.items.length === <span class="c">0</span>;</div>
                 <div> </div>
-                <div>  <span class="k">async function</span> <span class="f">handleClick</span>() {</div>
+                <div>  <span class="k">async function</span> <span class="f">pay</span>() {</div>
                 <div>    <span class="f">setBusy</span>(<span class="c">true</span>);</div>
                 <div>    <span class="k">await</span> <span class="f">onPay</span>(cart.total);</div>
                 <div>    <span class="f">setBusy</span>(<span class="c">false</span>);</div>
                 <div>  }</div>
+                <div> </div>
+                <div>  <span class="k">return</span> (</div>
+                <div>    &lt;<span class="f">PayButton</span> disabled={disabled} onClick={pay} /&gt;</div>
+                <div>  );</div>
+                <div>}</div>
               </div>
             </div>
             <div class="answer">
@@ -420,7 +428,7 @@
 
           <div class="slide" data-type="json">
             <div class="sheet">
-              <div class="file"><span>app.config.json</span><span>8 lines</span></div>
+              <div class="file"><span>app.config.json</span><span>14 lines</span></div>
               <div class="code">
                 <div>{</div>
                 <div>  <span class="s">"api"</span>: {</div>
@@ -428,7 +436,13 @@
                 <div>    <span class="s">"timeoutMs"</span>: <span class="c">8000</span>,</div>
                 <div class="hit">    <span class="s">"retries"</span>: <span class="c">3</span></div>
                 <div>  },</div>
-                <div>  <span class="s">"features"</span>: { <span class="s">"darkMode"</span>: <span class="c">true</span>, <span class="s">"betaChat"</span>: <span class="c">false</span> }</div>
+                <div>  <span class="s">"features"</span>: {</div>
+                <div>    <span class="s">"darkMode"</span>: <span class="c">true</span>,</div>
+                <div>    <span class="s">"betaChat"</span>: <span class="c">false</span></div>
+                <div>  },</div>
+                <div>  <span class="s">"logging"</span>: {</div>
+                <div>    <span class="s">"level"</span>: <span class="s">"warn"</span></div>
+                <div>  }</div>
                 <div>}</div>
               </div>
             </div>
@@ -947,6 +961,22 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
       timer = setTimeout(() => show((index + 1) % slides.length), left);
     }
     function hold() { if (timer) { left = Math.max(400, left - (Date.now() - started)); } schedule(); }
+
+    // Every document card as tall as the tallest one, and every answer card as tall as the
+    // tallest answer, so all examples sit in exactly the same place.
+    function equalize() {
+      for (const sel of [".sheet", ".answer"]) {
+        const els = slides.map(s => s.querySelector(sel));
+        els.forEach(e => { e.style.minHeight = ""; });
+        const tallest = Math.max(...els.map(e => e.offsetHeight));
+        els.forEach(e => { e.style.minHeight = `${tallest}px`; });
+      }
+    }
+    equalize();
+    let resizeTimer = null;
+    window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(equalize, 120); });
+    if (document.fonts) document.fonts.ready.then(equalize);
+    window.addEventListener("load", equalize);
 
     slides[0].classList.add("is-current"); play(slides[0]);
     buttons.forEach((b, n) => b.addEventListener("click", () => { show(n); }));
