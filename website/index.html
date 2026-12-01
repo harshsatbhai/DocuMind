@@ -65,10 +65,11 @@
   .desk { position: relative; }
   .hero > * { min-width: 0; }
   .slides { display: grid; grid-template-columns: minmax(0, 1fr); }
-  .slide { grid-area: 1 / 1; align-self: center; opacity: 0; pointer-events: none;
+  .slide { grid-area: 1 / 1; align-self: end; opacity: 0; pointer-events: none;
            transition: opacity .9s cubic-bezier(.4,0,.2,1), transform .9s cubic-bezier(.4,0,.2,1); }
   .slide.is-entering { transform: translateX(56px); }
   .slide.is-current { opacity: 1; transform: none; z-index: 2; }
+  .slide.is-current .sheet, .slide.is-current .answer { pointer-events: auto; }
   .slide.is-leaving { opacity: 0; transform: translateX(-56px); z-index: 1; }
   .slide.no-transition { transition: none; }
   .sheet { background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px 4px 4px 22px; padding: 30px 32px 34px; min-height: 262px; box-shadow: 0 30px 60px -38px rgba(15, 27, 51, .45); transform: rotate(-1.2deg); }
@@ -81,9 +82,9 @@
   .hit { background-image: linear-gradient(rgba(255, 230, 109, .75), rgba(255, 230, 109, .75)); background-size: 100% 100%; background-repeat: no-repeat; }
   .slide.play mark, .slide.play .hit { animation: highlight 1.1s .5s both cubic-bezier(.2,.7,.2,1); }
   @keyframes highlight { from { background-size: 0% 100%; } to { background-size: 100% 100%; } }
-  .answer { position: relative; margin: -26px 0 0 44px; background: var(--ink); color: #E8EEF9; border-radius: 18px 18px 18px 6px; padding: 20px 22px; font-size: 15px; line-height: 1.6; max-width: 410px; }
+  .answer { position: relative; margin: -26px 0 0 44px; background: var(--ink); color: #E8EEF9; border-radius: 18px 18px 18px 6px; padding: 20px 22px; font-size: 16px; line-height: 1.6; max-width: 410px; }
   .slide.play .answer { animation: rise .6s 1.4s both ease-out; }
-  .answer .q { color: #9FB2D6; font-size: 13px; margin-bottom: 8px; }
+  .answer .q { color: #B3C3E2; font-size: 15px; line-height: 1.5; margin-bottom: 8px; }
   @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 
   /* xlsx: a small worksheet */
@@ -908,8 +909,9 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
   $$(".repo-link").forEach(a => { a.href = configured ? `https://github.com/${GITHUB_REPO}` : RELEASES_PAGE; });
 
   // Hero examples: one per file type, changing every few seconds. The current example drifts
-  // left and fades out while the next one drifts in from the right. Hovering or focusing the
-  // examples pauses them.
+  // left and fades out while the next one drifts in from the right. Hovering the document or the
+  // answer card pauses them (the file-type buttons don't), and so does moving between the buttons
+  // with the keyboard.
   (function examples() {
     const DWELL = 7000, MOVE = 900;
     const slides = $$(".slide"), picker = $(".picker"), desk = $(".desk");
@@ -948,10 +950,13 @@ sudo apt install libfuse2      # Ubuntu 22.04</pre></div>
 
     slides[0].classList.add("is-current"); play(slides[0]);
     buttons.forEach((b, n) => b.addEventListener("click", () => { show(n); }));
-    desk.addEventListener("mouseenter", () => { hover = true; hold(); });
-    desk.addEventListener("mouseleave", () => { hover = false; hold(); });
-    desk.addEventListener("focusin", () => { hover = true; hold(); });
-    desk.addEventListener("focusout", (e) => { if (!desk.contains(e.relatedTarget)) { hover = false; hold(); } });
+    const onExample = (el) => !!(el && el.closest && el.closest(".slide.is-current .sheet, .slide.is-current .answer"));
+    let pointerOn = false, keyboardOn = false;
+    const update = () => { const h = pointerOn || keyboardOn; if (h !== hover) { hover = h; hold(); } };
+    desk.addEventListener("pointerover", (e) => { pointerOn = onExample(e.target); update(); });
+    desk.addEventListener("pointerleave", () => { pointerOn = false; update(); });
+    desk.addEventListener("focusin", (e) => { keyboardOn = e.target.matches(":focus-visible"); update(); });
+    desk.addEventListener("focusout", (e) => { if (!desk.contains(e.relatedTarget)) { keyboardOn = false; update(); } });
     document.addEventListener("visibilitychange", hold);
     mark(0); schedule();
   })();
