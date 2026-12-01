@@ -84,7 +84,6 @@
   .answer { position: relative; margin: -26px 0 0 44px; background: var(--ink); color: #E8EEF9; border-radius: 18px 18px 18px 6px; padding: 20px 22px; font-size: 15px; line-height: 1.6; max-width: 410px; }
   .slide.play .answer { animation: rise .6s 1.4s both ease-out; }
   .answer .q { color: #9FB2D6; font-size: 13px; margin-bottom: 8px; }
-  .answer .src { display: block; margin-top: 12px; font-family: var(--mono); font-size: 12px; color: var(--mark); overflow-wrap: anywhere; }
   @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 
   /* xlsx: a small worksheet */
@@ -345,8 +344,7 @@
             </div>
             <div class="answer">
               <div class="q">How long is the inverter warranty?</div>
-              The SunCrest inverter is covered for 12 years from the date of installation.
-              <span class="src">[Source: solar_guide.pdf | page 1]</span>
+              The SunCrest inverter is covered for 12 years from the date of installation (page 1).
             </div>
           </div>
 
@@ -368,7 +366,6 @@
             <div class="answer">
               <div class="q">Which products in Warehouse A need reordering?</div>
               Two: USB-C chargers (42 in stock, reorder at 100) and laptop sleeves (18 in stock, reorder at 50).
-              <span class="src">[Source: inventory_2026.xlsx | Sheet: Warehouse A | rows 2-6 | columns: SKU, Product, In stock, Reorder at, Status]</span>
             </div>
           </div>
 
@@ -395,8 +392,7 @@
             </div>
             <div class="answer">
               <div class="q">Which region had the highest revenue in Q3 2026?</div>
-              East, with $515,900, up from $450,900 in Q3 2025 (+14.4%). West was lowest at $298,400.
-              <span class="src">[Source: q3_business_review.pptx | slide 5: Revenue by region | chart]</span>
+              East, with $515,900, up from $450,900 in Q3 2025 (+14.4%). West was lowest at $298,400 (slide 5).
             </div>
           </div>
 
@@ -418,7 +414,6 @@
             <div class="answer">
               <div class="q">When is the checkout button disabled?</div>
               While a payment is in progress, or when the cart is empty. Both are checked on line 14.
-              <span class="src">[Source: CheckoutButton.jsx | js | lines 12-28 | symbols: CheckoutButton, handleClick]</span>
             </div>
           </div>
 
@@ -439,7 +434,6 @@
             <div class="answer">
               <div class="q">How many times does the app retry a failed request?</div>
               Three times. <code>api.retries</code> is set to 3, and each attempt times out after 8 seconds.
-              <span class="src">[Source: app.config.json | json | top-level keys: api, features | lines 1-8]</span>
             </div>
           </div>
 
@@ -459,7 +453,6 @@
             <div class="answer">
               <div class="q">How many bolts and nuts are in the tray?</div>
               14 hex bolts in the left compartment and 18 hex nuts in the right one, 32 parts in total.
-              <span class="src">[Source: parts_tray.jpg | image description]</span>
             </div>
           </div>
           <div class="slide" data-type="webp">
@@ -477,7 +470,6 @@
             <div class="answer">
               <div class="q">What is this product? What is its use?</div>
               A KORVANTH pipe wrench, an adjustable wrench with toothed jaws. It's used to grip and turn round pipes and fittings, for example to tighten or loosen threaded plumbing pipes.
-              <span class="src">[Source: pipe_wrench.webp | image description]</span>
             </div>
           </div>
 
