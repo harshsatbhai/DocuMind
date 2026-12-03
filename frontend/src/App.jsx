@@ -1365,7 +1365,7 @@ export default function App() {
 
       <header
         data-tauri-drag-region
-        className={`h-10 flex items-center justify-between bg-gray-50 dark:bg-gray-950 shrink-0 transition-colors duration-200 z-10 relative select-none ${
+        className={`${isDesktop && isMacOS ? 'h-12' : 'h-10'} flex items-center justify-between bg-gray-50 dark:bg-gray-950 shrink-0 transition-colors duration-200 z-10 relative select-none ${
           isDesktop && isMacOS ? 'pl-20 pr-3' : drawsOwnWindowControls ? 'pl-4 pr-1' : 'px-4'
         }`}
       >
