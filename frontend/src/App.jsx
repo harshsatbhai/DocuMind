@@ -401,12 +401,9 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
             <select className="mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500"
                     value={form.secrets_in_answers || 'masked'}
                     onChange={e => setForm(f => ({ ...f, secrets_in_answers: e.target.value }))}>
-              <option value="masked">Masked, e.g. sk_live_••••mPq3 or card ••••4242 (default)</option>
-              <option value="full">Full values, filled in on this computer</option>
+              <option value="masked">Masked e.g card ****4242 (Recommended)</option>
+              <option value="full">Unmasked (full values shown in chat)</option>
             </select>
-            <span className="block mt-1 text-xs text-gray-500 dark:text-gray-400">
-              Either way NVIDIA only sees placeholders. Full values are added to the answer after it arrives, and are kept in your chat history.
-            </span>
           </label>
         )}
       </div>
