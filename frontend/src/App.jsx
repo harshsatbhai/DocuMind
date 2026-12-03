@@ -254,17 +254,24 @@ const StepState = ({ done }) => done
 // Approximate download sizes (GB) for the setup checklist.
 const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'llama3.2:3b': 2.0, 'llama3.1:8b': 4.9, 'qwen3-vl:4b': 3.3, 'qwen3-vl:8b': 6.1 };
 
-// Offline setup: is Ollama running, and which of the three models are downloaded.
+// Offline setup: is Ollama installed and running, and which of the three models are downloaded.
+const IS_WINDOWS = navigator.userAgent.includes('Windows');
+const OLLAMA_INSTALL = IS_WINDOWS ? 'irm https://ollama.com/install.ps1 | iex' : 'curl -fsSL https://ollama.com/install.sh | sh';
+const modelRole = (id) => /embed/i.test(id) ? 'Embedding model' : (/-vl|vision/i.test(id) ? 'Vision model' : 'LLM');
+const ROLE_ORDER = { 'LLM': 0, 'Vision model': 1, 'Embedding model': 2 };
+
 function OllamaSetup({ test, busy, onCheck }) {
   const running = test && test.code !== 'ollama_unreachable' && test.provider === 'ollama';
   const models = (test && test.models) || [];
   const missing = models.filter(m => !m.installed).map(m => m.model);
   const ready = running && missing.length === 0;
-  const toGet = running ? missing : (models.length ? models.map(m => m.model) : ['nomic-embed-text', 'llama3.1:8b', 'qwen3-vl:8b']);
+  const toGet = running ? missing : (models.length ? models.map(m => m.model) : ['llama3.1:8b', 'qwen3-vl:8b', 'nomic-embed-text']);
   const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
+  const shell = IS_WINDOWS ? 'PowerShell' : 'Terminal';
+  const installs = [...toGet].sort((x, y) => ROLE_ORDER[modelRole(x)] - ROLE_ORDER[modelRole(y)]);
   return (
-    <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-3 mb-4">
-      <div className="flex items-center justify-between gap-2 mb-2">
+    <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-5 mb-6">
+      <div className="flex items-center justify-between gap-2 mb-4">
         <strong className="text-sm text-gray-900 dark:text-gray-100">{ready ? 'Offline AI is ready' : 'Set up offline AI'}</strong>
         <button type="button" onClick={onCheck} disabled={busy}
                 className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 focus:outline-none">
@@ -272,44 +279,44 @@ function OllamaSetup({ test, busy, onCheck }) {
         </button>
       </div>
       {!test ? (
-        <p className="text-xs text-gray-500">Checking Ollama…</p>
+        <p className="text-sm text-gray-500">Checking Ollama…</p>
       ) : (
-        <ol className="space-y-2 text-xs text-gray-700 dark:text-gray-300">
-          <li className="flex gap-2">
+        <ol className="space-y-5 text-sm text-gray-700 dark:text-gray-300">
+          <li className="flex gap-3">
             <StepState done={running} />
-            <div className="flex-1">
-              Install the Ollama app and open it.
-              {!running && (
-                <button type="button" onClick={() => openLink('https://ollama.com/download')}
-                        className="ml-1 inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline focus:outline-none">
-                  Download Ollama <ExternalLink className="w-3 h-3" />
-                </button>
+            <div className="flex-1 min-w-0">
+              {running ? 'Ollama is installed and running.' : (
+                <>
+                  Check whether Ollama is installed. In {shell}, run:
+                  <CopyCommand text="ollama --version" />
+                  <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">If Ollama is already installed, ignore the next command.</p>
+                  <div className="flex items-center gap-2 mt-3">
+                    <span className="text-base leading-none text-blue-600 dark:text-blue-400 mt-1" aria-hidden="true">☆</span>
+                    <div className="flex-1 min-w-0"><CopyCommand text={OLLAMA_INSTALL} /></div>
+                  </div>
+                </>
               )}
             </div>
           </li>
-          <li className="flex gap-2">
+          <li className="flex gap-3">
             <StepState done={running && missing.length === 0} />
             <div className="flex-1 min-w-0">
-              Download the models (one time, about {sizeGB} GB). In Terminal{navigator.userAgent.includes('Windows') ? ' or PowerShell' : ''}, run:
-              {running && models.length > 0 && (
-                <ul className="mt-1 space-y-0.5">
-                  {models.map(m => (
-                    <li key={m.model} className="flex items-center gap-1.5">
-                      <span className={m.installed ? 'text-green-700 dark:text-green-400' : 'text-gray-500'}>{m.installed ? '✓' : '•'}</span>
-                      {m.role}: <code>{m.model}</code>{m.installed ? '' : ' (not downloaded)'}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {(!running || missing.length > 0) && (
-                <CopyCommand text={toGet.map(m => `ollama pull ${m}`).join(' && ')} />
+              {running && missing.length === 0 ? 'All three models are downloaded.' : (
+                <>
+                  Download the models (one time, about {sizeGB} GB). In {shell}, run:
+                  <CopyCommand text={toGet.map(m => `ollama pull ${m}`).join(' && ')} />
+                  <div className="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                    <div>Ollama installs:</div>
+                    {installs.map(m => <div key={m}>{modelRole(m)}: {m.replace(':', ' ')}</div>)}
+                  </div>
+                </>
               )}
             </div>
           </li>
         </ol>
       )}
       {!ready && test && (
-        <p className="mt-2 text-xs text-gray-500">No need to restart DocuMind: click Check again when the downloads finish.</p>
+        <p className="mt-5 text-xs text-gray-500">No need to restart DocuMind: click Check again when the downloads finish.</p>
       )}
     </div>
   );
@@ -446,7 +453,7 @@ function OllamaSettings({ form, setForm }) {
   const vision = OLLAMA_VISION_MODELS.find(m => m.id === form.ollama_vision_model);
   const visionNeed = vision ? estimateMemoryGB(vision.id, visionContext(form.low_memory)) : null;
   const visionTooHeavy = ram > 0 && visionNeed !== null && visionNeed > ram - 3.5;
-  const field = "mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
+  const field = "mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
   const recModel = OLLAMA_CHAT_MODELS.find(m => m.id === rec.ollama_chat_model);
   const defaults = form.defaults || {};
   // "(default)" marks DocuMind's defaults; on 8 GB computers the lighter choice is marked too.
@@ -454,8 +461,8 @@ function OllamaSettings({ form, setForm }) {
   const recCtx = CONTEXT_OPTIONS.find(c => c.id === rec.ollama_context);
 
   return (
-    <div className="space-y-3 mb-4">
-      <label className="block text-sm text-gray-700 dark:text-gray-300">
+    <div className="space-y-6 mb-4">
+      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
         Chat model
         <select
           className={field}
@@ -475,14 +482,14 @@ function OllamaSettings({ form, setForm }) {
         </select>
       </label>
       {custom && (
-        <label className="block text-sm text-gray-700 dark:text-gray-300">
+        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
           Model name
           <input className={field} value={form.ollama_chat_model} placeholder="e.g. qwen2.5:7b"
                  onChange={e => set('ollama_chat_model', e.target.value)} />
         </label>
       )}
 
-      <label className="block text-sm text-gray-700 dark:text-gray-300">
+      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
         Context window
         <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
           {CONTEXT_OPTIONS.map(c => (
@@ -493,7 +500,7 @@ function OllamaSettings({ form, setForm }) {
         </select>
       </label>
 
-      <label className="block text-sm text-gray-700 dark:text-gray-300">
+      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
         Image model, for photos without text
         <select className={field} value={form.ollama_vision_model || 'off'} onChange={e => set('ollama_vision_model', e.target.value)}>
           {OLLAMA_VISION_MODELS.map(m => (
@@ -503,20 +510,7 @@ function OllamaSettings({ form, setForm }) {
           ))}
           <option value="off">Off: only read text in images</option>
         </select>
-        <span className="block mt-1 text-xs text-gray-500 dark:text-gray-400">
-          Images with text are always read with OCR. The image model describes photos without text (products, charts, scenes)
-          and answers questions about them. It runs on this computer only.
-        </span>
       </label>
-
-      {ram > 0 && (
-        <p className="text-xs text-gray-500 dark:text-gray-400">
-          This computer has {Math.round(ram)} GB of memory.
-          {need !== null && ` ${model.label} with a ${ctx.label.replace(' tokens', '')} window needs about ${need.toFixed(1)} GB while answering.`}
-          {vision && ` ${vision.label} needs about ${visionNeed.toFixed(1)} GB while it looks at photos.`}
-          {vision && need !== null && ' DocuMind loads one model at a time, so they never need memory together.'}
-        </p>
-      )}
 
       {visionTooHeavy && !tooHeavy && (
         <div className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg p-3" role="alert">
@@ -547,18 +541,6 @@ function OllamaSettings({ form, setForm }) {
           </button>
         </div>
       )}
-
-      <details className="text-sm text-gray-700 dark:text-gray-300">
-        <summary className="cursor-pointer text-xs text-gray-500">Ollama address and embedding model</summary>
-        <label className="block mt-2">
-          Ollama address
-          <input className={field} value={form.ollama_url || ''} onChange={e => set('ollama_url', e.target.value)} />
-        </label>
-        <label className="block mt-2">
-          Embedding model
-          <input className={field} value={form.ollama_embed_model || ''} onChange={e => set('ollama_embed_model', e.target.value)} />
-        </label>
-      </details>
 
       <p className="text-xs text-gray-500">
         Changed a model? Download it with <code>ollama pull</code> and click Check again above.
