@@ -343,15 +343,18 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
           <strong className="block text-sm text-gray-900 dark:text-gray-100 mb-2">Get a free NVIDIA API key</strong>
           <ol className="list-decimal pl-5 space-y-1.5 text-xs text-gray-700 dark:text-gray-300">
             <li>
-              Open NVIDIA's AI site and sign in, or create a free account.
+              Sign in to your NVIDIA account at{' '}
               <button type="button" onClick={() => openLink('https://build.nvidia.com/')}
-                      className="ml-1 inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline focus:outline-none">
-                Open build.nvidia.com <ExternalLink className="w-3 h-3" />
-              </button>
+                      className="inline-flex items-center gap-1 font-medium text-blue-600 dark:text-blue-400 hover:underline focus:outline-none">
+                build.nvidia.com <ExternalLink className="w-3 h-3" />
+              </button>.
             </li>
-            <li>Open any model, for example search for "Nemotron", and click <strong>Get API Key</strong>, then <strong>Generate Key</strong>.</li>
-            <li>Copy the key. It starts with <code>nvapi-</code>.</li>
-            <li>Paste it below. DocuMind checks it straight away.</li>
+            <li>Click your profile, then choose <strong>API Keys</strong> from the menu.</li>
+            <li>Click <strong>Generate API Key</strong> in the API Keys panel.</li>
+            <li>Give the key a name (optional) and choose when it expires (12 months by default).</li>
+            <li>Click <strong>Generate Key</strong> and copy it somewhere safe. It's shown only once.</li>
+            <li>Paste the key into the field below.</li>
+            <li>Click <strong>Save and use online AI</strong>. It takes effect without a restart and is saved only on your computer.</li>
           </ol>
         </div>
       )}
@@ -372,7 +375,7 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         <p className="text-xs text-amber-700 dark:text-amber-400">NVIDIA keys start with <code>nvapi-</code> and are about 70 characters long. Check that you copied all of it.</p>
       )}
       {busy && hasKey && <p className="text-xs text-gray-500">Checking the key with NVIDIA…</p>}
-      {!busy && test && test.provider === 'nvidia' && test.ok && (form.nvidia_vision || 'on') === 'on' && test.vision_ready === false && (
+      {!busy && test && test.provider === 'nvidia' && test.ok && test.vision_ready === false && (
         <p className="text-xs rounded-lg p-2 text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20">
           NVIDIA has no image model available for your key right now, so photos without text can't be analyzed online. Text documents work normally.
         </p>
@@ -387,29 +390,13 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
             </p>
       )}
 
-      <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
-        <input type="checkbox" className="mt-1" checked={(form.nvidia_vision || 'on') === 'on'}
-               onChange={e => setForm(f => ({ ...f, nvidia_vision: e.target.checked ? 'on' : 'off' }))} />
-        <span>
-          Analyze photos and chart screenshots online
-          <span className="block text-xs text-gray-500 dark:text-gray-400">Photos without text are sent to NVIDIA to be described. Turn off to keep photos on this computer.</span>
-        </span>
-      </label>
-
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-3 space-y-2">
-        <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
-          <input type="checkbox" className="mt-1" checked={(form.redact_secrets || 'on') === 'on'}
-                 onChange={e => setForm(f => ({ ...f, redact_secrets: e.target.checked ? 'on' : 'off' }))} />
-          <span>
-            Hide passwords, API keys and card numbers from NVIDIA
-            <span className="block text-xs text-gray-500 dark:text-gray-400">
-              They're replaced with placeholders like <code>[STRIPE_SECRET_KEY live, ending mPq3]</code> before anything is sent.
-              The real values never leave this computer.
-            </span>
-          </span>
-        </label>
-        {(form.redact_secrets || 'on') === 'on' && (
-          <label className="block text-sm text-gray-700 dark:text-gray-300 pl-6">
+        <p className="text-sm text-gray-700 dark:text-gray-300">
+          DocuMind hides passwords, API keys and card numbers from NVIDIA.
+          <span className="block text-xs text-gray-500 dark:text-gray-400 mt-0.5">Sensitive information never leaves this computer.</span>
+        </p>
+        {(
+          <label className="block text-sm text-gray-700 dark:text-gray-300">
             In answers, show hidden values as
             <select className="mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500"
                     value={form.secrets_in_answers || 'masked'}
@@ -432,9 +419,6 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
           <li>Image analysis: Nemotron 3.5 Super VL, or Gemma 3 12B (DocuMind uses whichever NVIDIA currently offers)</li>
         </ul>
       </details>
-      <p className="text-xs text-gray-500 dark:text-gray-400">
-        With online AI, your document text, questions and (if turned on) photos are sent to NVIDIA. Your files and chats stay stored on this computer.
-      </p>
     </div>
   );
 }
@@ -807,6 +791,8 @@ export default function App() {
     const body = { ...form };
     ['nvidia_key_set', 'nvidia_key_hint', 'ram_gb', 'low_memory', 'recommended', 'defaults'].forEach(k => delete body[k]);
     if (!body.nvidia_api_key) delete body.nvidia_api_key; // empty field = keep the saved key
+    body.nvidia_vision = 'on';      // online photo analysis is always on
+    body.redact_secrets = 'on';     // secrets are always hidden from NVIDIA
     return body;
   };
 
@@ -1230,7 +1216,9 @@ export default function App() {
               <h3 className="text-lg font-semibold">AI settings</h3>
             </div>
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-              Your documents, chats and settings are stored only on this computer{appStatus?.data_dir ? ` (${appStatus.data_dir})` : ''}.
+              {settingsForm.provider === 'nvidia'
+                ? 'With online AI, your document text, questions and images are sent to NVIDIA.'
+                : `Your documents, chats and settings are stored only on this computer${appStatus?.data_dir ? ` (${appStatus.data_dir})` : ''}.`}
             </p>
 
             <div className="grid grid-cols-2 gap-3 mb-5">
