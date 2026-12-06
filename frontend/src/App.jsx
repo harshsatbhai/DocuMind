@@ -633,7 +633,7 @@ const kindText = (cats) => cats.includes('embedding') ? 'an embedding model'
   : cats.includes('vision') ? 'an LLM that also reads images' : cats.includes('llm') ? 'an LLM' : 'a model of unknown type';
 const capsText = (caps) => caps.includes('embedding') ? 'Embedding model' : caps.includes('vision') ? 'LLM, reads images' : caps.includes('completion') ? 'LLM' : '';
 
-function AddModelsWizard({ others, running, onRefresh, onClose, onUse }) {
+function AddModelsWizard({ others, running, onRefresh, onClose, onSetUp }) {
   const [step, setStep] = useState(1);
   const [picked, setPicked] = useState(others[0]?.id || '');
   const [detected, setDetected] = useState(null);      // {model, capabilities, categories}
@@ -641,7 +641,26 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onUse }) {
   const [result, setResult] = useState(null);           // {model, added: [...]}
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  const [phase, setPhase] = useState('added');           // step 3: added | setting | ready | failed
+  const [progress, setProgress] = useState(0);
+  const [roles, setRoles] = useState('');                 // "LLM and vision model", for the messages
   useEffect(() => { if (!picked && others[0]) setPicked(others[0].id); }, [others, picked]);
+
+  // Set up model: make it DocuMind's model where it fits, save, then load it with a progress bar.
+  // Ollama doesn't report load progress, so the bar eases toward 90% and completes when loading ends.
+  const setUp = async () => {
+    setPhase('setting'); setProgress(0); setProblem('');
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const t = (Date.now() - started) / 1000;
+      setProgress(p => Math.max(p, Math.round(90 * (1 - Math.exp(-t / 8)))));
+    }, 200);
+    const { ok, message, roleText } = await onSetUp(result.model, result.added);
+    clearInterval(timer);
+    setRoles(roleText || '');
+    if (ok) { setProgress(100); setTimeout(() => setPhase('ready'), 400); }
+    else { setProblem(message); setPhase('failed'); }
+  };
   const post = (path, body) => apiJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     .catch(() => ({ ok: false, data: { detail: "Couldn't reach Ollama. Is it running?" } }));
 
@@ -667,8 +686,8 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onUse }) {
     if (!res.ok) { setProblem(res.data.detail || "Couldn't add the model."); return; }
     setResult(res.data); setStep(3); onRefresh();
   };
-  const again = () => { setStep(1); setDetected(null); setResult(null); setPicked(''); setProblem(''); onRefresh(); };
-  const steps = ['Choose a model', 'Check it', 'Done'];
+  const again = () => { setStep(1); setDetected(null); setResult(null); setPicked(''); setProblem(''); setPhase('added'); onRefresh(); };
+  const steps = ['Choose a model', 'Check it', 'Set up'];
   const primary = "px-4 py-2 text-sm font-medium rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2";
   const secondary = "px-4 py-2 text-sm font-medium rounded-xl border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none";
 
@@ -752,18 +771,57 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onUse }) {
 
         {step === 3 && result && (
           <>
-            <p className="text-sm text-gray-700 dark:text-gray-300">
-              <CheckCircle2 className="inline w-4 h-4 mr-1 -mt-0.5 text-green-600" aria-hidden="true" />
-              Added <strong className="text-gray-900 dark:text-gray-100">{result.model}</strong> to {result.added.map(c => CATEGORY_NAME[c]).join(' and ')}.
-              You can choose it in {result.added.length > 1 ? 'those lists' : 'that list'} any time.
-            </p>
-            <div className="mt-5 flex flex-wrap justify-end gap-2">
-              <button type="button" className={secondary} onClick={again}>Add another</button>
-              <button type="button" className={secondary} onClick={onClose}>Done</button>
-              <button type="button" className={primary} onClick={() => { onUse(result.model, result.added[0]); onClose(); }}>
-                Use it as {CATEGORY_NAME[result.added[0]]}
-              </button>
-            </div>
+            {phase === 'added' && (
+              <>
+                <p className="text-sm text-gray-700 dark:text-gray-300">
+                  <CheckCircle2 className="inline w-4 h-4 mr-1 -mt-0.5 text-green-600" aria-hidden="true" />
+                  Added <strong className="text-gray-900 dark:text-gray-100">{result.model}</strong> to {result.added.map(c => CATEGORY_NAME[c]).join(' and ')}.
+                </p>
+                <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">Set it up to start using it now: DocuMind makes it your {result.added.map(c => CATEGORY_NAME[c]).join(' and ')} and loads it into memory.</p>
+                <div className="mt-5 flex flex-wrap justify-end gap-2">
+                  <button type="button" className={secondary} onClick={again}>Add another</button>
+                  <button type="button" className={secondary} onClick={onClose}>Done</button>
+                  <button type="button" className={primary} onClick={setUp}>Set up model</button>
+                </div>
+              </>
+            )}
+            {phase === 'setting' && (
+              <div aria-live="polite">
+                <p className="text-sm text-gray-700 dark:text-gray-300">Loading <strong className="text-gray-900 dark:text-gray-100">{result.model}</strong> into memory…</p>
+                <div className="mt-3 h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden" role="progressbar"
+                     aria-label={`Loading ${result.model}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+                  <div className="h-full rounded-full bg-blue-600 transition-[width] duration-300" style={{ width: `${progress}%` }} />
+                </div>
+                <p className="mt-1.5 text-xs text-gray-500 dark:text-gray-400 tabular-nums">{progress}%</p>
+              </div>
+            )}
+            {phase === 'ready' && (
+              <>
+                <div className="flex items-start gap-3 rounded-xl bg-green-50 dark:bg-green-900/20 p-4">
+                  <CheckCircle2 className="w-5 h-5 shrink-0 text-green-600 dark:text-green-400" aria-hidden="true" />
+                  <div className="text-sm">
+                    <p className="font-medium text-green-800 dark:text-green-300">{result.model} is ready to use.</p>
+                    <p className="mt-1 text-green-800/80 dark:text-green-300/80">
+                      It's now your {roles || result.added.map(c => CATEGORY_NAME[c]).join(' and ')}.
+                      {result.added.includes('embedding') && ' Your documents are re-indexed with it on your next question.'}
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-5 flex justify-end gap-2">
+                  <button type="button" className={secondary} onClick={again}>Add another</button>
+                  <button type="button" className={primary} onClick={onClose}>Done</button>
+                </div>
+              </>
+            )}
+            {phase === 'failed' && (
+              <>
+                <p className="text-sm text-red-700 dark:text-red-400" role="alert">{problem}</p>
+                <div className="mt-5 flex justify-end gap-2">
+                  <button type="button" className={secondary} onClick={onClose}>Done</button>
+                  <button type="button" className={primary} onClick={setUp}>Try again</button>
+                </div>
+              </>
+            )}
           </>
         )}
       </div>
@@ -771,11 +829,14 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onUse }) {
   );
 }
 
-function OllamaSettings({ form, setForm }) {
+function OllamaSettings({ form, setForm, onSaved }) {
   const [catalog, setCatalog] = useState(null);          // {running, models, other_installed, loaded}
   const [busyModel, setBusyModel] = useState('');
   const [problem, setProblem] = useState('');
   const [wizard, setWizard] = useState(false);
+  // what's saved: shown as "(default)" in the lists; DocuMind's own pick is "(recommended)"
+  const [saved, setSaved] = useState(() => ({ ollama_chat_model: form.ollama_chat_model, ollama_vision_model: form.ollama_vision_model,
+    ollama_embed_model: form.ollama_embed_model, ollama_context: form.ollama_context }));
   const set = (key, value) => setForm(f => ({ ...f, [key]: value }));
   const rec = form.recommended || {};
   const ram = form.ram_gb || 0;
@@ -807,7 +868,7 @@ function OllamaSettings({ form, setForm }) {
   const ctx = CONTEXT_OPTIONS.find(c => c.id === form.ollama_context);
   const recCtx = CONTEXT_OPTIONS.find(c => c.id === rec.ollama_context);
   const field = "mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
-  const tag = (id, key) => id === defaults[key] ? ' (default)' : '';
+  const tag = (id, key) => id === saved[key] ? ' (default)' : (id === defaults[key] ? ' (recommended)' : '');
   const optionText = (m, key) => `${m.label}${tag(m.id, key)}`;
   const noteOf = (id) => { const n = catalogFind(id)?.note; return n && n !== 'added by you' ? ` (${n})` : ''; };
   const needs16 = (id) => (catalogFind(id)?.min_ram_gb || 0) >= 16 ? ' Best with 16 GB of memory or more.' : '';
@@ -819,7 +880,7 @@ function OllamaSettings({ form, setForm }) {
     return (
       <>
         {listed.map(m => <option key={m.id} value={m.id}>{optionText(m, key)}</option>)}
-        {added.length > 0 && <optgroup label="Added by you">{added.map(m => <option key={m.id} value={m.id}>{m.id}</option>)}</optgroup>}
+        {added.length > 0 && <optgroup label="Added by you">{added.map(m => <option key={m.id} value={m.id}>{m.id}{tag(m.id, key)}</option>)}</optgroup>}
         {missing && <option value={current}>{current}</option>}
       </>
     );
@@ -854,7 +915,31 @@ function OllamaSettings({ form, setForm }) {
     await refresh();
   };
   const others = catalog?.other_installed || [];
-  const useModel = (id, category) => category === 'llm' ? chooseLLM(id) : set(SETTING_KEY[category], id);
+  // Add your models > Set up model: make it the model for every list it was added to, save, load it.
+  const setUpModel = async (id, added) => {
+    const changes = { provider: 'ollama' };
+    const names = [];
+    if (added.includes('llm')) {
+      changes.ollama_chat_model = id; names.push('LLM');
+      if (added.includes('vision')) { changes.ollama_vision_model = 'same'; names.push('vision model'); }
+      else if (form.ollama_vision_model === 'same') changes.ollama_vision_model = form.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b';
+    } else if (added.includes('vision')) { changes.ollama_vision_model = id; names.push('vision model'); }
+    if (added.includes('embedding')) { changes.ollama_embed_model = id; names.push('embedding model'); }
+    const roleText = names.join(' and ');
+    const put = await apiJson('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) })
+      .catch(() => ({ ok: false, data: {} }));
+    if (!put.ok) return { ok: false, message: put.data.detail || "Couldn't save the settings.", roleText };
+    setForm(f => ({ ...f, ...changes }));
+    setSaved(prev => ({ ...prev, ...changes }));
+    if (onSaved) onSaved(put.data);
+    const category = added.includes('embedding') ? 'embedding' : (added.includes('llm') ? 'llm' : 'vision');
+    const load = await apiJson('/ollama/load', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: id, category, context: Number(category === 'vision' ? visionContext(form.low_memory) : form.ollama_context) }) })
+      .catch(() => ({ ok: false, data: {} }));
+    await refresh();
+    if (!load.ok) return { ok: false, message: `It's saved as your ${roleText}, but it couldn't be loaded: ${load.data.detail || "Ollama didn't answer."}`, roleText };
+    return { ok: true, roleText };
+  };
   // under a dropdown showing a model the user added: take it off DocuMind's list
   const removeLink = (id, category) => {
     const e = models.find(m => m.id === id && m.category === category && m.source === 'user_added');
@@ -963,7 +1048,7 @@ function OllamaSettings({ form, setForm }) {
       </div>
 
       {wizard && <AddModelsWizard others={others} running={!!catalog?.running} onRefresh={refresh}
-                                  onClose={() => setWizard(false)} onUse={useModel} />}
+                                  onClose={() => setWizard(false)} onSetUp={setUpModel} />}
     </div>
   );
 }
@@ -1689,7 +1774,8 @@ export default function App() {
                              chosen={[...new Set([settingsForm.ollama_chat_model,
                                settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : (settingsForm.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b')) : settingsForm.ollama_vision_model,
                                settingsForm.ollama_embed_model || 'nomic-embed-text'])].filter(m => m && m !== 'off')} />
-                <OllamaSettings form={settingsForm} setForm={setSettingsForm} />
+                <OllamaSettings form={settingsForm} setForm={setSettingsForm}
+                                onSaved={(data) => setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }))} />
               </>
             )}
 
