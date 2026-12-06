@@ -643,7 +643,6 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onSetUp }) {
   const [problem, setProblem] = useState('');
   const [phase, setPhase] = useState('added');           // step 3: added | setting | ready | failed
   const [progress, setProgress] = useState(0);
-  const [roles, setRoles] = useState('');                 // "LLM and vision model", for the messages
   useEffect(() => { if (!picked && others[0]) setPicked(others[0].id); }, [others, picked]);
 
   // Set up model: make it DocuMind's model where it fits, save, then load it with a progress bar.
@@ -655,9 +654,8 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onSetUp }) {
       const t = (Date.now() - started) / 1000;
       setProgress(p => Math.max(p, Math.round(90 * (1 - Math.exp(-t / 8)))));
     }, 200);
-    const { ok, message, roleText } = await onSetUp(result.model, result.added);
+    const { ok, message } = await onSetUp(result.model, result.added);
     clearInterval(timer);
-    setRoles(roleText || '');
     if (ok) { setProgress(100); setTimeout(() => setPhase('ready'), 400); }
     else { setProblem(message); setPhase('failed'); }
   };
@@ -777,10 +775,11 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onSetUp }) {
                   <CheckCircle2 className="inline w-4 h-4 mr-1 -mt-0.5 text-green-600" aria-hidden="true" />
                   Added <strong className="text-gray-900 dark:text-gray-100">{result.model}</strong> to {result.added.map(c => CATEGORY_NAME[c]).join(' and ')}.
                 </p>
-                <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">Set it up to start using it now: DocuMind makes it your {result.added.map(c => CATEGORY_NAME[c]).join(' and ')} and loads it into memory.</p>
+                <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">Set it up to start using it now: DocuMind loads the model into memory.</p>
+                <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Models can be selected and loaded anytime from the lists.</p>
                 <div className="mt-5 flex flex-wrap justify-end gap-2">
                   <button type="button" className={secondary} onClick={again}>Add another</button>
-                  <button type="button" className={secondary} onClick={onClose}>Done</button>
+                  <button type="button" className={secondary} onClick={onClose}>Later</button>
                   <button type="button" className={primary} onClick={setUp}>Set up model</button>
                 </div>
               </>
@@ -798,13 +797,12 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onSetUp }) {
             {phase === 'ready' && (
               <>
                 <div className="flex items-start gap-3 rounded-xl bg-green-50 dark:bg-green-900/20 p-4">
-                  <CheckCircle2 className="w-5 h-5 shrink-0 text-green-600 dark:text-green-400" aria-hidden="true" />
-                  <div className="text-sm">
-                    <p className="font-medium text-green-800 dark:text-green-300">{result.model} is ready to use.</p>
-                    <p className="mt-1 text-green-800/80 dark:text-green-300/80">
-                      It's now your {roles || result.added.map(c => CATEGORY_NAME[c]).join(' and ')}.
-                      {result.added.includes('embedding') && ' Your documents are re-indexed with it on your next question.'}
-                    </p>
+                  <CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0 text-green-600 dark:text-green-400" aria-hidden="true" />
+                  <div>
+                    <p className="text-base font-medium text-green-800 dark:text-green-300">{result.model} is ready to use.</p>
+                    {result.added.includes('embedding') && (
+                      <p className="mt-1 text-sm text-green-800/80 dark:text-green-300/80">Your documents are re-indexed with it on your next question.</p>
+                    )}
                   </div>
                 </div>
                 <div className="mt-5 flex justify-end gap-2">
