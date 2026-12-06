@@ -398,7 +398,7 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         {(
           <label className="block text-sm text-gray-700 dark:text-gray-300">
             In answers, show hidden values as
-            <select className="mt-1 w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500"
+            <select className="mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500"
                     value={form.secrets_in_answers || 'masked'}
                     onChange={e => setForm(f => ({ ...f, secrets_in_answers: e.target.value }))}>
               <option value="masked">Masked e.g card ****4242 (Recommended)</option>
