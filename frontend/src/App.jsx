@@ -254,69 +254,212 @@ const StepState = ({ done }) => done
 // Approximate download sizes (GB) for the setup checklist.
 const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'llama3.2:3b': 2.0, 'llama3.1:8b': 4.9, 'qwen3-vl:4b': 3.3, 'qwen3-vl:8b': 6.1 };
 
-// Offline setup: is Ollama installed and running, and which of the three models are downloaded.
+// Offline setup, without Terminal: 1. Download Ollama (or Start Ollama), 2. Download models.
+// DocuMind watches for Ollama by itself, and the models are downloaded by Ollama with progress.
 const IS_WINDOWS = navigator.userAgent.includes('Windows');
 const OLLAMA_INSTALL = IS_WINDOWS ? 'irm https://ollama.com/install.ps1 | iex' : 'curl -fsSL https://ollama.com/install.sh | sh';
 const modelRole = (id) => /embed/i.test(id) ? 'Embedding model' : (/-vl|vision/i.test(id) ? 'Vision model' : 'LLM');
 const ROLE_ORDER = { 'LLM': 0, 'Vision model': 1, 'Embedding model': 2 };
+const byRole = (a, b) => ROLE_ORDER[modelRole(a)] - ROLE_ORDER[modelRole(b)];
 
-function OllamaSetup({ test, busy, onCheck }) {
-  const running = test && test.code !== 'ollama_unreachable' && test.provider === 'ollama';
+const formatBytes = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(0, Math.round(n / 1e6))} MB`;
+function formatTimeLeft(seconds) {
+  if (seconds == null) return 'Working out the time left…';
+  if (seconds < 60) return 'Less than a minute left';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `About ${minutes} minute${minutes === 1 ? '' : 's'} left`;
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  return `About ${h} hour${h === 1 ? '' : 's'}${m ? ` ${m} min` : ''} left`;
+}
+
+function ModelProgress({ item }) {
+  const pct = item.total ? Math.min(100, Math.round((item.completed / item.total) * 100)) : 0;
+  const status = {
+    waiting: 'Waiting',
+    downloading: `${formatBytes(item.completed)} of ${formatBytes(item.total)}`,
+    verifying: 'Checking the download…',
+    done: 'Downloaded',
+    cancelled: item.completed ? `Paused at ${formatBytes(item.completed)}` : 'Not downloaded',
+    error: "Didn't finish",
+  }[item.status] || '';
+  const done = item.status === 'done';
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3 text-xs">
+        <span className="font-medium text-gray-800 dark:text-gray-200 truncate">
+          {modelRole(item.model)}: <span className="font-normal text-gray-500 dark:text-gray-400">{item.model.replace(':', ' ')}</span>
+        </span>
+        <span className={`shrink-0 tabular-nums ${done ? 'text-green-700 dark:text-green-400' : 'text-gray-500 dark:text-gray-400'}`}>
+          {done && <CheckCircle2 className="inline w-3.5 h-3.5 mr-1 -mt-0.5" aria-hidden="true" />}{status}
+        </span>
+      </div>
+      <div className="mt-1.5 h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden" role="progressbar"
+           aria-label={`${modelRole(item.model)} download`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={done ? 100 : pct}>
+        <div className={`h-full rounded-full transition-[width] duration-500 ${done ? 'bg-green-500' : item.status === 'error' ? 'bg-red-400' : 'bg-blue-600'}`}
+             style={{ width: `${done ? 100 : pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function OllamaSetup({ test, busy, onCheck, chosen }) {
+  const [setup, setSetup] = useState(null);          // {installed, running, download}
+  const [starting, setStarting] = useState(false);
+  const [problem, setProblem] = useState('');
+  const wasRunning = useRef(false);
+  const wasDownloading = useRef(false);
+
   const models = (test && test.models) || [];
-  const missing = models.filter(m => !m.installed).map(m => m.model);
-  const ready = running && missing.length === 0;
-  const toGet = running ? missing : (models.length ? models.map(m => m.model) : ['llama3.1:8b', 'qwen3-vl:8b', 'nomic-embed-text']);
+  const missing = models.filter(m => !m.installed).map(m => m.model).sort(byRole);
+  const running = !!(setup ? setup.running : (test && test.provider === 'ollama' && test.code !== 'ollama_unreachable'));
+  const installed = !!(setup && setup.installed) || running;
+  const dl = setup && setup.download;
+  const downloading = !!(dl && dl.running);
+  const modelsReady = running && test && test.provider === 'ollama' && test.code !== 'ollama_unreachable' && missing.length === 0;
+  const ready = running && modelsReady;
+  // before Ollama answers, the models chosen below (or the defaults) are the ones to download
+  const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : ['llama3.1:8b', 'qwen3-vl:8b', 'nomic-embed-text'])).slice().sort(byRole);
   const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
   const shell = IS_WINDOWS ? 'PowerShell' : 'Terminal';
-  const installs = [...toGet].sort((x, y) => ROLE_ORDER[modelRole(x)] - ROLE_ORDER[modelRole(y)]);
+
+  // Watch for Ollama and the download: every 3 s, or every second while downloading.
+  useEffect(() => {
+    let stop = false, timer = null;
+    const poll = async () => {
+      const { ok, data } = await apiJson('/ollama/setup').catch(() => ({ ok: false }));
+      if (stop) return;
+      if (ok) {
+        setSetup(data);
+        // Ollama just appeared, or a download just finished: refresh the model checklist
+        if (data.running && !wasRunning.current) onCheck();
+        const nowDownloading = !!(data.download && data.download.running);
+        if (wasDownloading.current && !nowDownloading) onCheck();
+        wasRunning.current = !!data.running;
+        wasDownloading.current = nowDownloading;
+      }
+      timer = setTimeout(poll, (ok && data.download && data.download.running) ? 1000 : 3000);
+    };
+    poll();
+    return () => { stop = true; clearTimeout(timer); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const startOllama = async () => {
+    setStarting(true); setProblem('');
+    const { data } = await apiJson('/ollama/start', { method: 'POST' });
+    setStarting(false);
+    if (!data.ok) setProblem(data.message || "Ollama didn't start.");
+  };
+  const downloadModels = async () => {
+    setProblem('');
+    const { ok, data } = await apiJson('/ollama/pull', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ models: toGet }),
+    });
+    if (!ok) { setProblem(data.detail || "The download couldn't start."); return; }
+    wasDownloading.current = true;
+    setSetup(prev => ({ ...(prev || {}), download: data }));
+  };
+  const cancel = () => apiJson('/ollama/pull/cancel', { method: 'POST' });
+
+  const primary = "inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-500 dark:disabled:bg-gray-700 dark:disabled:text-gray-400 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2";
+  // progress rows: while downloading, or for a paused or failed download of the models still needed
+  const sameModels = dl && dl.models && toGet.every(m => dl.models.some(d => d.model === m));
+  const shownItems = dl && dl.models && (downloading || (sameModels && (dl.cancelled || dl.error))) ? dl.models : null;
+
   return (
     <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-5 mb-6">
       <div className="flex items-center justify-between gap-2 mb-4">
         <strong className="text-sm text-gray-900 dark:text-gray-100">{ready ? 'Offline AI is ready' : 'Set up offline AI'}</strong>
-        <button type="button" onClick={onCheck} disabled={busy}
-                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 focus:outline-none">
-          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> {busy ? 'Checking…' : 'Check again'}
-        </button>
+        {!ready && (
+          <button type="button" onClick={onCheck} disabled={busy}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50 focus:outline-none">
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> {busy ? 'Checking…' : 'Check again'}
+          </button>
+        )}
       </div>
-      {!test ? (
-        <p className="text-sm text-gray-500">Checking Ollama…</p>
+
+      {!test && !setup ? (
+        <p className="text-sm text-gray-500">Looking for Ollama…</p>
       ) : (
-        <ol className="space-y-5 text-sm text-gray-700 dark:text-gray-300">
+        <ol className="space-y-6 text-sm text-gray-700 dark:text-gray-300">
+          {/* Step 1: Ollama */}
           <li className="flex gap-3">
             <StepState done={running} />
             <div className="flex-1 min-w-0">
-              {running ? 'Ollama is installed and running.' : (
+              {running ? 'Ollama is installed and running.' : installed ? (
                 <>
-                  Check whether Ollama is installed. In {shell}, run:
-                  <CopyCommand text="ollama --version" />
-                  <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">If Ollama is already installed, ignore the next command.</p>
-                  <div className="flex items-center gap-2 mt-3">
-                    <span className="text-base leading-none text-blue-600 dark:text-blue-400 mt-1" aria-hidden="true">☆</span>
-                    <div className="flex-1 min-w-0"><CopyCommand text={OLLAMA_INSTALL} /></div>
-                  </div>
+                  <p>Ollama is installed but not running.</p>
+                  <button type="button" onClick={startOllama} disabled={starting} className={`${primary} mt-3`}>
+                    {starting && <RefreshCw className="w-4 h-4 animate-spin" />}{starting ? 'Starting Ollama…' : 'Start Ollama'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p>Download Ollama, the free app that runs the AI on this computer. Install it like any other app.</p>
+                  <button type="button" onClick={() => openLink('https://ollama.com/download')} className={`${primary} mt-3`}>
+                    <Download className="w-4 h-4" /> Download Ollama
+                  </button>
+                  <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">DocuMind notices by itself when Ollama is ready.</p>
                 </>
               )}
             </div>
           </li>
+
+          {/* Step 2: models */}
           <li className="flex gap-3">
-            <StepState done={running && missing.length === 0} />
+            <StepState done={modelsReady} />
             <div className="flex-1 min-w-0">
-              {running && missing.length === 0 ? 'All three models are downloaded.' : (
+              {modelsReady && !downloading ? 'All three models are downloaded.' : (
                 <>
-                  Download the models (one time, about {sizeGB} GB). In {shell}, run:
-                  <CopyCommand text={toGet.map(m => `ollama pull ${m}`).join(' && ')} />
-                  <div className="mt-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
-                    <div>Ollama installs:</div>
-                    {installs.map(m => <div key={m}>{modelRole(m)}: {m.replace(':', ' ')}</div>)}
-                  </div>
+                  <p>Download the models (one time, about {sizeGB} GB).</p>
+                  {shownItems && (
+                    <div className="mt-3 space-y-3">
+                      {[...shownItems].sort((a, b) => byRole(a.model, b.model)).map(item => <ModelProgress key={item.model} item={item} />)}
+                    </div>
+                  )}
+                  {downloading ? (
+                    <div className="mt-3 flex items-center justify-between gap-3">
+                      <span className="text-xs text-gray-600 dark:text-gray-300" aria-live="polite">
+                        {formatTimeLeft(dl.eta_seconds)}{dl.speed > 0 ? ` (${formatBytes(dl.speed)}/s)` : ''}
+                      </span>
+                      <button type="button" onClick={cancel}
+                              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-900/20 focus:outline-none">
+                        Cancel download
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {sameModels && dl.error && <p className="mt-3 text-xs rounded-lg p-2 text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20">{dl.error}</p>}
+                      <button type="button" onClick={downloadModels} disabled={!running} className={`${primary} mt-3`}>
+                        <Download className="w-4 h-4" />
+                        {sameModels && (dl.cancelled || dl.error) ? 'Continue download' : 'Download models'}
+                      </button>
+                      {!running && <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Available after Ollama is {installed ? 'started' : 'installed'}.</p>}
+                      {!shownItems && (
+                        <div className="mt-3 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                          <div>Ollama installs:</div>
+                          {toGet.map(m => <div key={m}>{modelRole(m)}: {m.replace(':', ' ')}</div>)}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </>
               )}
             </div>
           </li>
         </ol>
       )}
-      {!ready && test && (
-        <p className="mt-5 text-xs text-gray-500">No need to restart DocuMind: click Check again when the downloads finish.</p>
+
+      {problem && <p className="mt-4 text-xs rounded-lg p-2 text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20">{problem}</p>}
+
+      {!ready && (
+        <details className="mt-5 text-xs text-gray-500 dark:text-gray-400">
+          <summary className="cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-200">Prefer {shell}?</summary>
+          <div className="mt-3 space-y-3">
+            <div>Check whether Ollama is installed:<CopyCommand text="ollama --version" /></div>
+            <div>Install Ollama (skip if already installed):<CopyCommand text={OLLAMA_INSTALL} /></div>
+            <div>Download the models:<CopyCommand text={toGet.map(m => `ollama pull ${m}`).join(' && ')} /></div>
+          </div>
+        </details>
       )}
     </div>
   );
@@ -1247,7 +1390,8 @@ export default function App() {
               <NvidiaSettings form={settingsForm} setForm={setSettingsForm} test={settingsTest} busy={settingsBusy} onTest={() => testSettings()} />
             ) : (
               <>
-                <OllamaSetup test={settingsTest} busy={settingsBusy} onCheck={() => testSettings()} />
+                <OllamaSetup test={settingsTest} busy={settingsBusy} onCheck={() => testSettings()}
+                             chosen={[settingsForm.ollama_chat_model, settingsForm.ollama_vision_model, settingsForm.ollama_embed_model || 'nomic-embed-text'].filter(m => m && m !== 'off')} />
                 <OllamaSettings form={settingsForm} setForm={setSettingsForm} />
               </>
             )}

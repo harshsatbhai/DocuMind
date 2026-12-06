@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import ai, appdata, jobs, limits, storage
+from . import ai, appdata, jobs, limits, ollama_setup, storage
 from .parser import ocr_available
 
 DESKTOP_TOKEN = os.environ.get("DOCUMIND_TOKEN")  # set only by the desktop launcher
@@ -149,6 +149,46 @@ async def test_settings(body: SettingsIn):
     candidate = appdata.load_settings()
     candidate.update(body.model_dump(exclude_none=True))
     return await run_in_threadpool(ai.test_connection, candidate)
+
+# ---- Offline setup without Terminal: find and start Ollama, download models with progress
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,120}$")
+
+class PullIn(BaseModel):
+    models: List[str]
+
+def _ollama_url():
+    return appdata.load_settings().get("ollama_url") or "http://localhost:11434"
+
+@app.get("/ollama/setup")
+async def ollama_setup_status():
+    _desktop_only()
+    url = _ollama_url()
+    running = await run_in_threadpool(ollama_setup.version, url)
+    path = ollama_setup.find_ollama()
+    return {"installed": bool(path or running), "running": bool(running), "version": running,
+            "download": ollama_setup.download_status()}
+
+@app.post("/ollama/start")
+async def ollama_start():
+    _desktop_only()
+    return await run_in_threadpool(ollama_setup.start, _ollama_url())
+
+@app.post("/ollama/pull")
+async def ollama_pull(body: PullIn):
+    _desktop_only()
+    models = [m.strip() for m in body.models if m.strip()]
+    if not models or len(models) > 5 or not all(_MODEL_NAME.match(m) for m in models):
+        raise HTTPException(status_code=400, detail="Unknown model names.")
+    try:
+        return await run_in_threadpool(ollama_setup.start_download, _ollama_url(), models)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+@app.post("/ollama/pull/cancel")
+def ollama_pull_cancel():
+    _desktop_only()
+    ollama_setup.cancel_download()
+    return {"ok": True}
 
 @app.delete("/data")
 def delete_all_data():
