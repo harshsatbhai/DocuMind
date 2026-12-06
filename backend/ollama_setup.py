@@ -19,8 +19,8 @@ import httpx
 SYSTEM = platform.system()  # "Darwin", "Windows" or "Linux"
 
 # Approximate download sizes, used until Ollama reports the real ones and for the disk-space check.
-APPROX_GB = {"llama3.1:8b": 4.9, "llama3.2:3b": 2.0, "qwen3-vl:8b": 6.1, "qwen3-vl:4b": 3.3,
-             "nomic-embed-text": 0.3}
+APPROX_GB = {"qwen3.5:9b": 6.6, "qwen3.5:4b": 3.4, "llama3.1:8b": 4.9, "llama3.2:3b": 2.0,
+             "qwen3-vl:8b": 6.1, "qwen3-vl:4b": 3.3, "nomic-embed-text": 0.3}
 DEFAULT_GB = 5.0
 SPARE_GB = 1.0          # keep at least this much free space after downloading
 RETRIES = 3             # reconnect attempts when the connection drops mid-download
@@ -30,6 +30,8 @@ def role_of(model: str) -> str:
     m = model.lower()
     if "embed" in m:
         return "Embedding model"
+    if m.startswith("qwen3.5"):
+        return "LLM and vision model"
     if "-vl" in m or "vision" in m or "llava" in m:
         return "Vision model"
     return "LLM"

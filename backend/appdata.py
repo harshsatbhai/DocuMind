@@ -57,9 +57,10 @@ RAM_GB = total_ram_gb()
 LOW_MEMORY = 0 < RAM_GB <= 9  # 8 GB computers (they report a little under 8)
 CONTEXT_CHOICES = ("8192", "16384")
 # Image model for photos without text (products, charts, scenes). Runs only on this computer.
-VISION_CHOICES = ("off", "qwen3-vl:4b", "qwen3-vl:8b")
+# "same": the chat model reads the photos itself (Qwen 3.5 sees images), so only one model is needed.
+VISION_CHOICES = ("same", "off", "qwen3-vl:4b", "qwen3-vl:8b")
 # Lighter models suggested (with a warning in Settings) when the defaults are too heavy for this computer.
-LIGHT_MODELS = {"ollama_chat_model": "llama3.2:3b", "ollama_context": "8192", "ollama_vision_model": "qwen3-vl:4b"}
+LIGHT_MODELS = {"ollama_chat_model": "qwen3.5:4b", "ollama_context": "8192", "ollama_vision_model": "same"}
 
 DEFAULT_SETTINGS = {
     # The desktop app is offline and private by default: every model runs on this computer through
@@ -72,10 +73,11 @@ DEFAULT_SETTINGS = {
     "secrets_in_answers": "masked",           # "masked" (••••mPq3) or "full": how hidden values show in answers
     "ollama_url": "http://localhost:11434",
     "ollama_embed_model": "nomic-embed-text",
-    "ollama_chat_model": "llama3.1:8b",
-    # A smaller window on 8 GB computers keeps Llama 3.1 8B at about 6 GB instead of 7.5 GB.
+    # Qwen 3.5 answers questions and reads photos, so one model does both: smaller download, and no
+    # switching between two models when a question is about a photo. 8 GB computers get the 4B size.
+    "ollama_chat_model": "qwen3.5:4b" if LOW_MEMORY else "qwen3.5:9b",
     "ollama_context": "8192" if LOW_MEMORY else "16384",
-    "ollama_vision_model": "qwen3-vl:8b",     # "off" turns photo analysis off
+    "ollama_vision_model": "same",            # "same" = the chat model; "off" turns photo analysis off
 }
 _lock = threading.Lock()
 

@@ -84,7 +84,7 @@ def _config(settings=None) -> dict:
             "embed_model": s["ollama_embed_model"], "chat_model": s["ollama_chat_model"],
             "batch": 32, "parallel": 2, "extra": None, "attempts": 2, "url": base,
             "context": int(s.get("ollama_context") or 16384),
-            "vision_model": None if s.get("ollama_vision_model", "off") == "off" else s.get("ollama_vision_model"),
+            "vision_model": _ollama_vision_model(s),
             "redact": False,  # nothing leaves the computer
         }
     if not s.get("nvidia_api_key"):
@@ -97,6 +97,26 @@ def _config(settings=None) -> dict:
         # Passwords, API keys and card numbers are replaced with placeholders before any text is sent.
         "redact": s.get("redact_secrets", "on") != "off",
     }
+
+
+# Ollama chat models that also read images, so they can be their own image model.
+MULTIMODAL_PREFIXES = ("qwen3.5", "qwen3-vl", "gemma3", "gemma4", "llava", "llama3.2-vision", "mistral-small3")
+
+
+def sees_images(model: str) -> bool:
+    return (model or "").lower().startswith(MULTIMODAL_PREFIXES)
+
+
+def _ollama_vision_model(s: dict):
+    """The image model for offline AI: None when off, the chat model itself for "same"."""
+    choice = s.get("ollama_vision_model", "same") or "same"
+    if choice == "off":
+        return None
+    if choice == "same":
+        if sees_images(s["ollama_chat_model"]):
+            return s["ollama_chat_model"]
+        return "qwen3-vl:4b" if appdata.LOW_MEMORY else "qwen3-vl:8b"   # a text-only chat model needs a separate one
+    return choice
 
 
 def redacting(settings=None) -> bool:
@@ -177,20 +197,36 @@ def embed(texts: list[str], kind: str = "passage", progress=None, settings=None,
     return [v for batch in results for v in batch]
 
 
+_NO_THINK_SWITCH: set = set()   # Ollama models that reject "think" (e.g. Llama): don't send it again
+
+
+def _post_chat(cfg, body: dict):
+    """POST to Ollama's /api/chat with thinking off, leaving it out for models that don't support it."""
+    if body["model"] in _NO_THINK_SWITCH:
+        body.pop("think", None)
+    response = httpx.post(f"{cfg['url']}/api/chat", json=body, timeout=600)
+    if response.status_code == 400 and "think" in response.text.lower() and "think" in body:
+        _NO_THINK_SWITCH.add(body["model"])
+        body.pop("think")
+        response = httpx.post(f"{cfg['url']}/api/chat", json=body, timeout=600)
+    return response
+
+
 def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
     """Ollama's own chat API, so the context window (num_ctx) can be set on every request.
     Its OpenAI-compatible API can't, and Ollama's small default window silently cuts the
     document excerpts out of long prompts. Everything stays on this computer (localhost)."""
-    if cfg.get("vision_model"):
+    if cfg.get("vision_model") and cfg["vision_model"] != cfg["chat_model"]:
         _make_room(cfg, cfg["chat_model"], cfg["context"], cfg["vision_model"], VISION_CONTEXT)
     body = {
         "model": cfg["chat_model"],
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         "stream": False,
+        "think": False,   # thinking models (Qwen 3.5) answer directly: much faster, same quality for this task
         "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048},
     }
     try:
-        response = httpx.post(f"{cfg['url']}/api/chat", json=body, timeout=600)
+        response = _post_chat(cfg, body)
     except httpx.ConnectError as e:
         raise AIError(f"Can't reach Ollama at {cfg['url']}. Is the Ollama app running?") from e
     except httpx.TimeoutException as e:
@@ -200,9 +236,9 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
     if response.status_code >= 400:
         detail = response.text[:300]
         if "memory" in detail.lower():
-            raise AIError("Not enough memory for this model and context window. Choose Llama 3.2 3B or the 8K window in Settings.")
+            raise AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 8K window in Settings.")
         raise AIError(f"Ollama error {response.status_code}: {detail}")
-    return response.json().get("message", {}).get("content", "")
+    return _THINK.sub("", response.json().get("message", {}).get("content", "")).strip()
 
 
 class Answer(str):
@@ -257,6 +293,8 @@ _vision_lock = threading.Lock()
 _MODEL_MEMORY = {
     "llama3.2:3b": (2.0, 0.11), "llama3.1:8b": (4.9, 0.125),
     "qwen3-vl:4b": (3.3, 0.14), "qwen3-vl:8b": (6.1, 0.14),
+    # Qwen 3.5 keeps a full cache in only some of its layers, so long windows cost less memory
+    "qwen3.5:4b": (3.4, 0.05), "qwen3.5:9b": (6.6, 0.07),
 }
 SYSTEM_RESERVE_GB = 3.5        # the operating system, DocuMind and a browser
 
@@ -354,28 +392,31 @@ def _vision(cfg, messages, num_predict: int) -> str:
 
 def _ollama_vision(cfg, messages, num_predict: int) -> str:
     model = cfg["vision_model"]
+    same = model == cfg["chat_model"]
+    # When the chat model reads the photos itself, use its own window and keep-alive: a different
+    # window would make Ollama load the model a second time.
     body = {"model": model, "messages": messages, "stream": False, "think": False,
-            "keep_alive": VISION_KEEP_ALIVE,
-            "options": {"temperature": 0.1, "num_ctx": VISION_CONTEXT, "num_predict": num_predict}}
+            "options": {"temperature": 0.1, "num_ctx": cfg["context"] if same else VISION_CONTEXT,
+                        "num_predict": num_predict}}
+    if not same:
+        body["keep_alive"] = VISION_KEEP_ALIVE
     with _vision_lock:
-        _make_room(cfg, model, VISION_CONTEXT, cfg["chat_model"], cfg["context"])
+        if not same:
+            _make_room(cfg, model, VISION_CONTEXT, cfg["chat_model"], cfg["context"])
         try:
-            response = httpx.post(f"{cfg['url']}/api/chat", json=body, timeout=600)
-            if response.status_code == 400 and "think" in response.text.lower():
-                body.pop("think")  # a model without a thinking switch
-                response = httpx.post(f"{cfg['url']}/api/chat", json=body, timeout=600)
+            response = _post_chat(cfg, body)
         except httpx.ConnectError as e:
             raise AIError(f"Can't reach Ollama at {cfg['url']}. Is the Ollama app running?") from e
         except httpx.TimeoutException as e:
-            raise AIError("The image model took more than 10 minutes. Try Qwen3-VL 4B in Settings.") from e
+            raise AIError("The image model took more than 10 minutes. Try a smaller model in Settings.") from e
     if response.status_code == 404:
         raise AIError(f"Image model {model} isn't installed. Run: ollama pull {model}")
     if response.status_code >= 400:
         detail = response.text[:300]
         if "memory" in detail.lower():
-            raise AIError("Not enough memory for the image model. Choose Qwen3-VL 4B in Settings and close other apps.")
+            raise AIError("Not enough memory for the image model. Choose a smaller model in Settings and close other apps.")
         raise AIError(f"Ollama error {response.status_code}: {detail}")
-    return (response.json().get("message", {}).get("content") or "").strip()
+    return _THINK.sub("", response.json().get("message", {}).get("content") or "").strip()
 
 
 DESCRIBE_PROMPT = """Describe this image so that someone can later find it and ask questions about it without seeing it.
@@ -452,8 +493,9 @@ def test_connection(settings: dict) -> dict:
                     "message": f"Ollama isn't running at {cfg['url']}. Install it from ollama.com and open the Ollama app."}
         have = lambda m: any(n == m or n.startswith(m + ":") or (":" not in m and n.split(":")[0] == m) for n in names)
         models = [{"role": "Search (embeddings)", "model": cfg["embed_model"], "installed": have(cfg["embed_model"])},
-                  {"role": "Answers", "model": cfg["chat_model"], "installed": have(cfg["chat_model"])}]
-        if cfg.get("vision_model"):
+                  {"role": "Answers and images" if cfg.get("vision_model") == cfg["chat_model"] else "Answers",
+                   "model": cfg["chat_model"], "installed": have(cfg["chat_model"])}]
+        if cfg.get("vision_model") and cfg["vision_model"] != cfg["chat_model"]:
             models.append({"role": "Image analysis", "model": cfg["vision_model"], "installed": have(cfg["vision_model"])})
         missing = [m["model"] for m in models if not m["installed"]]
         info = {"ok": not missing, "provider": "ollama", "models": models, "missing": missing,

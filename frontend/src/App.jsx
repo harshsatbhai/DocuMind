@@ -40,11 +40,15 @@ const jobFraction = (job) => {
 };
 // Local AI memory estimate (GB) while answering: model weights (4-bit, as Ollama downloads them)
 // + context-window cache per 1K tokens + ~0.5 GB working memory. Used to warn on small computers.
+// sees: also reads photos, so it can be its own image model (one model for everything)
 const OLLAMA_CHAT_MODELS = [
-  { id: 'llama3.2:3b', label: 'Llama 3.2 3B', note: 'lighter, for 8 GB computers', weights: 2.0, cachePer1k: 0.11 },
-  { id: 'llama3.1:8b', label: 'Llama 3.1 8B', note: 'better answers, for 16 GB or more', weights: 4.9, cachePer1k: 0.125 },
+  { id: 'qwen3.5:9b', label: 'Qwen 3.5 9B', note: 'answers and reads photos, for 16 GB or more', weights: 6.6, cachePer1k: 0.07, sees: true },
+  { id: 'qwen3.5:4b', label: 'Qwen 3.5 4B', note: 'answers and reads photos, for 8 GB computers', weights: 3.4, cachePer1k: 0.05, sees: true },
+  { id: 'llama3.1:8b', label: 'Llama 3.1 8B', note: 'text only, needs a separate image model', weights: 4.9, cachePer1k: 0.125 },
+  { id: 'llama3.2:3b', label: 'Llama 3.2 3B', note: 'text only, lighter', weights: 2.0, cachePer1k: 0.11 },
 ];
-// Image model for photos without text. DocuMind loads one model at a time, so it never adds to the chat model.
+const seesImages = (id) => /^(qwen3\.5|qwen3-vl|gemma3|gemma4|llava|llama3\.2-vision|mistral-small3)/i.test(id || '');
+// Separate image model, for chat models that can't read photos. DocuMind loads one model at a time.
 const OLLAMA_VISION_MODELS = [
   { id: 'qwen3-vl:4b', label: 'Qwen3-VL 4B', note: 'for 8 GB computers', weights: 3.3, cachePer1k: 0.14 },
   { id: 'qwen3-vl:8b', label: 'Qwen3-VL 8B', note: 'more accurate, for 16 GB or more', weights: 6.1, cachePer1k: 0.14 },
@@ -252,14 +256,14 @@ const StepState = ({ done }) => done
   : <Circle className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" aria-label="To do" />;
 
 // Approximate download sizes (GB) for the setup checklist.
-const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'llama3.2:3b': 2.0, 'llama3.1:8b': 4.9, 'qwen3-vl:4b': 3.3, 'qwen3-vl:8b': 6.1 };
+const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'qwen3.5:9b': 6.6, 'qwen3.5:4b': 3.4, 'llama3.2:3b': 2.0, 'llama3.1:8b': 4.9, 'qwen3-vl:4b': 3.3, 'qwen3-vl:8b': 6.1 };
 
 // Offline setup, without Terminal: 1. Download Ollama (or Start Ollama), 2. Download models.
 // DocuMind watches for Ollama by itself, and the models are downloaded by Ollama with progress.
 const IS_WINDOWS = navigator.userAgent.includes('Windows');
 const OLLAMA_INSTALL = IS_WINDOWS ? 'irm https://ollama.com/install.ps1 | iex' : 'curl -fsSL https://ollama.com/install.sh | sh';
-const modelRole = (id) => /embed/i.test(id) ? 'Embedding model' : (/-vl|vision/i.test(id) ? 'Vision model' : 'LLM');
-const ROLE_ORDER = { 'LLM': 0, 'Vision model': 1, 'Embedding model': 2 };
+const modelRole = (id) => /embed/i.test(id) ? 'Embedding model' : (/^qwen3\.5/i.test(id) ? 'LLM and vision model' : (/-vl|vision/i.test(id) ? 'Vision model' : 'LLM'));
+const ROLE_ORDER = { 'LLM and vision model': 0, 'LLM': 0, 'Vision model': 1, 'Embedding model': 2 };
 const byRole = (a, b) => ROLE_ORDER[modelRole(a)] - ROLE_ORDER[modelRole(b)];
 
 const formatBytes = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(0, Math.round(n / 1e6))} MB`;
@@ -318,7 +322,7 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
   const modelsReady = running && test && test.provider === 'ollama' && test.code !== 'ollama_unreachable' && missing.length === 0;
   const ready = running && modelsReady;
   // before Ollama answers, the models chosen below (or the defaults) are the ones to download
-  const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : ['llama3.1:8b', 'qwen3-vl:8b', 'nomic-embed-text'])).slice().sort(byRole);
+  const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : ['qwen3.5:9b', 'nomic-embed-text'])).slice().sort(byRole);
   const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
   const shell = IS_WINDOWS ? 'PowerShell' : 'Terminal';
 
@@ -342,6 +346,15 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
     poll();
     return () => { stop = true; clearTimeout(timer); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A different model chosen below: check again, so the download list matches the new choice.
+  const chosenKey = (chosen || []).join(',');
+  const firstChoice = useRef(true);
+  useEffect(() => {
+    if (firstChoice.current) { firstChoice.current = false; return undefined; }
+    const t = setTimeout(onCheck, 400);
+    return () => clearTimeout(t);
+  }, [chosenKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startOllama = async () => {
     setStarting(true); setProblem('');
@@ -408,7 +421,7 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
           <li className="flex gap-3">
             <StepState done={modelsReady} />
             <div className="flex-1 min-w-0">
-              {modelsReady && !downloading ? 'All three models are downloaded.' : (
+              {modelsReady && !downloading ? (toGet.length === 0 && models.length === 2 ? 'Both models are downloaded.' : 'All models are downloaded.') : (
                 <>
                   <p>Download the models (one time, about {sizeGB} GB).</p>
                   {shownItems && (
@@ -574,7 +587,8 @@ function OllamaSettings({ form, setForm }) {
   const tooHeavy = ram > 0 && need !== null && need > ram - 3.5;
   const model = OLLAMA_CHAT_MODELS.find(m => m.id === form.ollama_chat_model);
   const ctx = CONTEXT_OPTIONS.find(c => c.id === form.ollama_context);
-  const vision = OLLAMA_VISION_MODELS.find(m => m.id === form.ollama_vision_model);
+  const chatSees = seesImages(form.ollama_chat_model);
+  const vision = form.ollama_vision_model === 'same' ? null : OLLAMA_VISION_MODELS.find(m => m.id === form.ollama_vision_model);
   const visionNeed = vision ? estimateMemoryGB(vision.id, visionContext(form.low_memory)) : null;
   const visionTooHeavy = ram > 0 && visionNeed !== null && visionNeed > ram - 3.5;
   const field = "mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
@@ -594,7 +608,12 @@ function OllamaSettings({ form, setForm }) {
           onChange={e => {
             if (e.target.value === '__custom') { setCustom(true); return; }
             setCustom(false);
-            set('ollama_chat_model', e.target.value);
+            const id = e.target.value;
+            // a model that reads photos is its own image model; a text-only one needs a separate one
+            setForm(f => ({ ...f, ollama_chat_model: id,
+              ollama_vision_model: seesImages(id)
+                ? (f.ollama_vision_model === 'off' ? 'off' : 'same')
+                : (f.ollama_vision_model === 'same' ? (f.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b') : f.ollama_vision_model) }));
           }}
         >
           {OLLAMA_CHAT_MODELS.map(m => (
@@ -627,6 +646,7 @@ function OllamaSettings({ form, setForm }) {
       <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
         Image model, for photos without text
         <select className={field} value={form.ollama_vision_model || 'off'} onChange={e => set('ollama_vision_model', e.target.value)}>
+          {chatSees && <option value="same">Same as chat model: one model for everything{tag('same', 'ollama_vision_model')}</option>}
           {OLLAMA_VISION_MODELS.map(m => (
             <option key={m.id} value={m.id}>
               {m.label}: {m.note}{tag(m.id, 'ollama_vision_model')}
@@ -667,7 +687,7 @@ function OllamaSettings({ form, setForm }) {
       )}
 
       <p className="text-xs text-gray-500">
-        Changed a model? Download it with <code>ollama pull</code> and click Check again above.
+        Changed a model? Click Download models above to get it.
       </p>
     </div>
   );
@@ -1391,7 +1411,9 @@ export default function App() {
             ) : (
               <>
                 <OllamaSetup test={settingsTest} busy={settingsBusy} onCheck={() => testSettings()}
-                             chosen={[settingsForm.ollama_chat_model, settingsForm.ollama_vision_model, settingsForm.ollama_embed_model || 'nomic-embed-text'].filter(m => m && m !== 'off')} />
+                             chosen={[...new Set([settingsForm.ollama_chat_model,
+                               settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : (settingsForm.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b')) : settingsForm.ollama_vision_model,
+                               settingsForm.ollama_embed_model || 'nomic-embed-text'])].filter(m => m && m !== 'off')} />
                 <OllamaSettings form={settingsForm} setForm={setSettingsForm} />
               </>
             )}
