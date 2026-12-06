@@ -3,6 +3,7 @@ import uuid
 import re
 import html
 import hmac
+import httpx
 from dotenv import load_dotenv
 from typing import List, Optional
 
@@ -14,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from . import ai, appdata, jobs, limits, ollama_setup, storage
+from . import ai, appdata, jobs, limits, models_list, ollama_setup, storage
 from .parser import ocr_available
 
 DESKTOP_TOKEN = os.environ.get("DOCUMIND_TOKEN")  # set only by the desktop launcher
@@ -183,6 +184,97 @@ async def ollama_pull(body: PullIn):
         return await run_in_threadpool(ollama_setup.start_download, _ollama_url(), models)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
+
+class ModelIn(BaseModel):
+    model: str
+    category: str
+
+class LoadIn(BaseModel):
+    model: str
+    category: str = "llm"
+    context: int = 16384
+
+def _check_model(name: str) -> str:
+    name = (name or "").strip()
+    if not _MODEL_NAME.match(name):
+        raise HTTPException(status_code=400, detail="Unknown model name.")
+    return name
+
+@app.get("/ollama/models")
+async def ollama_models():
+    """DocuMind's Models List with what's downloaded and in memory, plus other models in Ollama."""
+    _desktop_only()
+    url = _ollama_url()
+    def gather():
+        try:
+            have, mem = ollama_setup.installed(url), ollama_setup.loaded(url)
+        except (httpx.HTTPError, ValueError):
+            return None
+        listed = models_list.all_models()
+        known = {m["id"] for m in listed}
+        for m in listed:
+            m["installed"] = any(ollama_setup.same_model(m["id"], n) for n in have)
+            m["loaded"] = next((x for x in mem if ollama_setup.same_model(m["id"], x["model"])), None)
+        others = [{"id": n, "capabilities": ollama_setup.capabilities(url, n)}
+                  for n in have if not any(ollama_setup.same_model(n, k) for k in known)][:40]
+        return {"models": listed, "other_installed": others, "loaded": mem}
+    data = await run_in_threadpool(gather)
+    if data is None:
+        return {"running": False, "models": models_list.all_models(), "other_installed": [], "loaded": []}
+    return {"running": True, **data}
+
+@app.post("/ollama/models")
+async def ollama_add_model(body: ModelIn):
+    """Add a model the user already has in Ollama to DocuMind's Models List."""
+    _desktop_only()
+    name = _check_model(body.model)
+    if body.category not in models_list.CATEGORIES:
+        raise HTTPException(status_code=400, detail="Choose LLM, Vision model or Embedding model.")
+    caps = await run_in_threadpool(ollama_setup.capabilities, _ollama_url(), name)
+    if caps:
+        if body.category == "embedding" and "embedding" not in caps:
+            raise HTTPException(status_code=400, detail=f"{name} isn't an embedding model.")
+        if body.category in ("llm", "vision") and "completion" not in caps:
+            raise HTTPException(status_code=400, detail=f"{name} is an embedding model: add it as an Embedding model.")
+        if body.category == "vision" and "vision" not in caps:
+            raise HTTPException(status_code=400, detail=f"{name} can't read images, so it can't be a vision model.")
+    try:
+        return models_list.add(name, body.category, vision="vision" in caps)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+@app.delete("/ollama/models")
+def ollama_remove_model(model: str, category: str):
+    """Take a model the user added off DocuMind's list (Ollama keeps its files)."""
+    _desktop_only()
+    if not models_list.remove(model, category):
+        raise HTTPException(status_code=404, detail="Only models you added can be removed.")
+    # if it was in use, go back to DocuMind's default for that kind of model
+    s = appdata.load_settings()
+    key = {"llm": "ollama_chat_model", "vision": "ollama_vision_model", "embedding": "ollama_embed_model"}[category]
+    if s.get(key) == model:
+        appdata.save_settings({key: appdata.DEFAULT_SETTINGS[key]})
+    return {"removed": True}
+
+@app.post("/ollama/load")
+async def ollama_load(body: LoadIn):
+    _desktop_only()
+    try:
+        await run_in_threadpool(ollama_setup.load, _ollama_url(), _check_model(body.model), body.category, body.context)
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="Can't reach Ollama. Is it running?")
+    return {"loaded": True}
+
+@app.post("/ollama/unload")
+async def ollama_unload(body: LoadIn):
+    _desktop_only()
+    try:
+        await run_in_threadpool(ollama_setup.unload, _ollama_url(), _check_model(body.model))
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="Can't reach Ollama. Is it running?")
+    return {"unloaded": True}
 
 @app.post("/ollama/pull/cancel")
 def ollama_pull_cancel():

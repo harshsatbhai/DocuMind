@@ -47,7 +47,14 @@ const OLLAMA_CHAT_MODELS = [
   { id: 'llama3.1:8b', label: 'Llama 3.1 8B', note: 'text only, needs a separate image model', weights: 4.9, cachePer1k: 0.125 },
   { id: 'llama3.2:3b', label: 'Llama 3.2 3B', note: 'text only, lighter', weights: 2.0, cachePer1k: 0.11 },
 ];
-const seesImages = (id) => /^(qwen3\.5|qwen3-vl|gemma3|gemma4|llava|llama3\.2-vision|mistral-small3)/i.test(id || '');
+// DocuMind's Models List, from the engine (GET /ollama/models). Until it arrives, the lists here are used.
+let MODEL_CATALOG = [];
+const setModelCatalog = (models) => { MODEL_CATALOG = models || []; };
+const catalogFind = (id, category) => MODEL_CATALOG.find(m => m.id === id && (!category || m.category === category));
+const seesImages = (id) => {
+  const m = MODEL_CATALOG.find(x => x.id === id && (x.vision || x.category === 'vision'));
+  return !!m || /^(qwen3\.5|qwen3-vl|gemma3:(4|12|27)b|gemma4|llava|llama3\.2-vision|mistral-small3)/i.test(id || '');
+};
 // Separate image model, for chat models that can't read photos. DocuMind loads one model at a time.
 const OLLAMA_VISION_MODELS = [
   { id: 'qwen3-vl:4b', label: 'Qwen3-VL 4B', note: 'for 8 GB computers', weights: 3.3, cachePer1k: 0.14 },
@@ -60,6 +67,8 @@ const CONTEXT_OPTIONS = [
   { id: '8192', label: '8K tokens', note: 'uses less memory' },
 ];
 const estimateMemoryGB = (modelId, context) => {
+  const c = MODEL_CATALOG.find(x => x.id === modelId && x.weights_gb);
+  if (c) return c.weights_gb + (c.cache_per_1k_gb || 0) * (Number(context) / 1024) + 0.5;
   const m = [...OLLAMA_CHAT_MODELS, ...OLLAMA_VISION_MODELS].find(x => x.id === modelId);
   if (!m) return null;
   return m.weights + m.cachePer1k * (Number(context) / 1024) + 0.5;
@@ -262,7 +271,11 @@ const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'qwen3.5:9b': 6.6, 'qwen3.5
 // DocuMind watches for Ollama by itself, and the models are downloaded by Ollama with progress.
 const IS_WINDOWS = navigator.userAgent.includes('Windows');
 const OLLAMA_INSTALL = IS_WINDOWS ? 'irm https://ollama.com/install.ps1 | iex' : 'curl -fsSL https://ollama.com/install.sh | sh';
-const modelRole = (id) => /embed/i.test(id) ? 'Embedding model' : (/^qwen3\.5/i.test(id) ? 'LLM and vision model' : (/-vl|vision/i.test(id) ? 'Vision model' : 'LLM'));
+const modelRole = (id) => {
+  const c = catalogFind(id);
+  if (c) return c.category === 'embedding' ? 'Embedding model' : c.category === 'vision' ? 'Vision model' : (c.vision ? 'LLM and vision model' : 'LLM');
+  return /embed/i.test(id) ? 'Embedding model' : (/^qwen3\.5/i.test(id) ? 'LLM and vision model' : (/-vl|vision/i.test(id) ? 'Vision model' : 'LLM'));
+};
 const ROLE_ORDER = { 'LLM and vision model': 0, 'LLM': 0, 'Vision model': 1, 'Embedding model': 2 };
 const byRole = (a, b) => ROLE_ORDER[modelRole(a)] - ROLE_ORDER[modelRole(b)];
 
@@ -323,7 +336,7 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
   const ready = running && modelsReady;
   // before Ollama answers, the models chosen below (or the defaults) are the ones to download
   const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : ['qwen3.5:9b', 'nomic-embed-text'])).slice().sort(byRole);
-  const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
+  const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (catalogFind(m)?.download_gb ?? MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
   const shell = IS_WINDOWS ? 'PowerShell' : 'Terminal';
 
   // Watch for Ollama and the download: every 3 s, or every second while downloading.
@@ -576,119 +589,275 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
   );
 }
 
+const CATEGORY_NAME = { llm: 'LLM', vision: 'Vision model', embedding: 'Embedding model' };
+const SETTING_KEY = { llm: 'ollama_chat_model', vision: 'ollama_vision_model', embedding: 'ollama_embed_model' };
+
+// One model picker: the dropdown, what's in memory, and Load / Unload.
+function ModelPicker({ title, hint, value, onChange, options, status, onLoad, onUnload, busy, extra, field }) {
+  return (
+    <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium text-gray-800 dark:text-gray-200">{title}</span>
+        {status}
+      </div>
+      <select className={field} value={value} onChange={e => onChange(e.target.value)} aria-label={title}>
+        {options}
+      </select>
+      {extra}
+      <div className="mt-2 flex items-center justify-between gap-3">
+        <span className="text-xs text-gray-500 dark:text-gray-400">{hint}</span>
+        {(onLoad || onUnload) && (
+          <button type="button" disabled={busy} onClick={onUnload || onLoad}
+                  className={`shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${onUnload
+                    ? 'border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200 dark:hover:bg-red-900/20'
+                    : 'border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/30'}`}>
+            {busy ? (onUnload ? 'Unloading…' : 'Loading…') : (onUnload ? 'Unload' : 'Load')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MemoryStatus({ entry, sameAs }) {
+  if (sameAs) return <span className="text-xs text-gray-500 dark:text-gray-400">Uses the LLM</span>;
+  if (!entry) return null;
+  if (entry.loaded) return <span className="inline-flex items-center gap-1.5 text-xs text-green-700 dark:text-green-400"><span className="w-2 h-2 rounded-full bg-green-500" />In memory, {formatBytes(entry.loaded.size)}</span>;
+  if (entry.installed === false) return <span className="text-xs text-amber-700 dark:text-amber-400">Not downloaded</span>;
+  return <span className="inline-flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400"><span className="w-2 h-2 rounded-full bg-gray-300 dark:bg-gray-600" />Not in memory</span>;
+}
+
 function OllamaSettings({ form, setForm }) {
-  const presets = OLLAMA_CHAT_MODELS.map(m => m.id);
-  const [custom, setCustom] = useState(!presets.includes(form.ollama_chat_model));
+  const [catalog, setCatalog] = useState(null);          // {running, models, other_installed, loaded}
+  const [busyModel, setBusyModel] = useState('');
+  const [problem, setProblem] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [addId, setAddId] = useState('');
+  const [addCategory, setAddCategory] = useState('llm');
   const set = (key, value) => setForm(f => ({ ...f, [key]: value }));
   const rec = form.recommended || {};
   const ram = form.ram_gb || 0;
-  const need = estimateMemoryGB(form.ollama_chat_model, form.ollama_context);
-  // macOS/Windows, DocuMind and a browser need ~3.5 GB; beyond the rest, Ollama spills onto the CPU.
-  const tooHeavy = ram > 0 && need !== null && need > ram - 3.5;
-  const model = OLLAMA_CHAT_MODELS.find(m => m.id === form.ollama_chat_model);
-  const ctx = CONTEXT_OPTIONS.find(c => c.id === form.ollama_context);
-  const chatSees = seesImages(form.ollama_chat_model);
-  const vision = form.ollama_vision_model === 'same' ? null : OLLAMA_VISION_MODELS.find(m => m.id === form.ollama_vision_model);
-  const visionNeed = vision ? estimateMemoryGB(vision.id, visionContext(form.low_memory)) : null;
-  const visionTooHeavy = ram > 0 && visionNeed !== null && visionNeed > ram - 3.5;
-  const field = "mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
-  const recModel = OLLAMA_CHAT_MODELS.find(m => m.id === rec.ollama_chat_model);
   const defaults = form.defaults || {};
-  // "(default)" marks DocuMind's defaults; on 8 GB computers the lighter choice is marked too.
-  const tag = (id, key) => id === defaults[key] ? ' (default)' : (form.low_memory && id === rec[key] ? ' (lighter, for this computer)' : '');
+
+  const refresh = async () => {
+    const { ok, data } = await apiJson('/ollama/models').catch(() => ({ ok: false }));
+    if (ok) { setModelCatalog(data.models); setCatalog(data); }
+  };
+  useEffect(() => {
+    let stop = false, timer = null;
+    const tick = async () => { await refresh(); if (!stop) timer = setTimeout(tick, 4000); };
+    tick();
+    return () => { stop = true; clearTimeout(timer); };
+  }, []);
+
+  const models = catalog?.models || [];
+  const inCategory = (cat) => models.filter(m => m.category === cat);
+  const entryFor = (id, cat) => models.find(m => m.id === id && m.category === cat) || models.find(m => m.id === id);
+  const chatSees = seesImages(form.ollama_chat_model);
+  const visionValue = form.ollama_vision_model || 'off';
+  const visionModel = visionValue === 'same' ? null : (visionValue === 'off' ? null : visionValue);
+
+  const need = estimateMemoryGB(form.ollama_chat_model, form.ollama_context);
+  const tooHeavy = ram > 0 && need !== null && need > ram - 3.5;
+  const chatLabel = (catalogFind(form.ollama_chat_model)?.label) || form.ollama_chat_model;
+  const visionNeed = visionModel ? estimateMemoryGB(visionModel, visionContext(form.low_memory)) : null;
+  const visionTooHeavy = ram > 0 && visionNeed !== null && visionNeed > ram - 3.5;
+  const ctx = CONTEXT_OPTIONS.find(c => c.id === form.ollama_context);
   const recCtx = CONTEXT_OPTIONS.find(c => c.id === rec.ollama_context);
+  const field = "mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
+  const tag = (id, key) => id === defaults[key] ? ' (default)' : '';
+  const optionText = (m, key) => `${m.label}${tag(m.id, key)}`;
+  const noteOf = (id) => { const n = catalogFind(id)?.note; return n && n !== 'added by you' ? ` (${n})` : ''; };
+  const needs16 = (id) => (catalogFind(id)?.min_ram_gb || 0) >= 16 ? ' Best with 16 GB of memory or more.' : '';
+  const options = (cat, key, current) => {
+    const list = inCategory(cat);
+    const listed = list.filter(m => m.source !== 'user_added');
+    const added = list.filter(m => m.source === 'user_added');
+    const missing = current && !list.some(m => m.id === current) && !['same', 'off'].includes(current);
+    return (
+      <>
+        {listed.map(m => <option key={m.id} value={m.id}>{optionText(m, key)}</option>)}
+        {added.length > 0 && <optgroup label="Added by you">{added.map(m => <option key={m.id} value={m.id}>{m.id}</option>)}</optgroup>}
+        {missing && <option value={current}>{current}</option>}
+      </>
+    );
+  };
+
+  const chooseLLM = (id) => setForm(f => ({ ...f, ollama_chat_model: id,
+    ollama_vision_model: seesImages(id)
+      ? (f.ollama_vision_model === 'off' ? 'off' : 'same')
+      : (f.ollama_vision_model === 'same' ? (f.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b') : f.ollama_vision_model) }));
+
+  const act = async (path, model, category) => {
+    setBusyModel(model); setProblem('');
+    const { ok, data } = await apiJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, category, context: Number(category === 'vision' ? visionContext(form.low_memory) : form.ollama_context) }) })
+      .catch(() => ({ ok: false, data: {} }));
+    if (!ok) setProblem(data.detail || "Couldn't reach Ollama. Is it running?");
+    await refresh();
+    setBusyModel('');
+  };
+  const loadButtons = (id, category) => {
+    const e = entryFor(id, category);
+    if (!catalog?.running || !e || e.installed === false) return {};
+    return e.loaded ? { onUnload: () => act('/ollama/unload', id, category) } : { onLoad: () => act('/ollama/load', id, category) };
+  };
+
+  const addModel = async () => {
+    setProblem('');
+    const { ok, data } = await apiJson('/ollama/models', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: addId, category: addCategory }) });
+    if (!ok) { setProblem(data.detail || "Couldn't add the model."); return; }
+    setAdding(false); setAddId('');
+    await refresh();
+  };
+  const removeModel = async (m) => {
+    setProblem('');
+    const { ok, data } = await apiJson(`/ollama/models?model=${encodeURIComponent(m.id)}&category=${m.category}`, { method: 'DELETE' });
+    if (!ok) { setProblem(data.detail || "Couldn't remove the model."); return; }
+    const key = SETTING_KEY[m.category];
+    if (form[key] === m.id) set(key, defaults[key] || '');
+    await refresh();
+  };
+  const others = catalog?.other_installed || [];
+  const capsFor = (id) => (others.find(o => o.id === id)?.capabilities) || [];
+  const allowedCategories = (id) => {
+    const caps = capsFor(id);
+    if (!caps.length) return ['llm', 'vision', 'embedding'];
+    if (caps.includes('embedding')) return ['embedding'];
+    return caps.includes('vision') ? ['llm', 'vision'] : ['llm'];
+  };
+  const pickAdd = (id) => { setAddId(id); setAddCategory(allowedCategories(id)[0]); };
+  const added = models.filter(m => m.source === 'user_added');
+  const inMemory = catalog?.loaded || [];
+  const small = "px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none disabled:opacity-50";
 
   return (
-    <div className="space-y-6 mb-4">
-      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-        Chat model
-        <select
-          className={field}
-          value={custom ? '__custom' : form.ollama_chat_model}
-          onChange={e => {
-            if (e.target.value === '__custom') { setCustom(true); return; }
-            setCustom(false);
-            const id = e.target.value;
-            // a model that reads photos is its own image model; a text-only one needs a separate one
-            setForm(f => ({ ...f, ollama_chat_model: id,
-              ollama_vision_model: seesImages(id)
-                ? (f.ollama_vision_model === 'off' ? 'off' : 'same')
-                : (f.ollama_vision_model === 'same' ? (f.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b') : f.ollama_vision_model) }));
-          }}
-        >
-          {OLLAMA_CHAT_MODELS.map(m => (
-            <option key={m.id} value={m.id}>
-              {m.label}: {m.note}{tag(m.id, 'ollama_chat_model')}
-            </option>
-          ))}
-          <option value="__custom">Another Ollama model…</option>
-        </select>
-      </label>
-      {custom && (
-        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-          Model name
-          <input className={field} value={form.ollama_chat_model} placeholder="e.g. qwen2.5:7b"
-                 onChange={e => set('ollama_chat_model', e.target.value)} />
+    <div className="space-y-5 mb-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <ModelPicker title="LLM" field={field}
+          hint={`Answers your questions${chatSees ? ' and reads photos' : ', text only'}.${needs16(form.ollama_chat_model)}`}
+          value={form.ollama_chat_model} onChange={chooseLLM}
+          options={options('llm', 'ollama_chat_model', form.ollama_chat_model)}
+          status={<MemoryStatus entry={entryFor(form.ollama_chat_model, 'llm')} />}
+          busy={busyModel === form.ollama_chat_model} {...loadButtons(form.ollama_chat_model, 'llm')} />
+
+        <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+          <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Context window</span>
+          <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
+            {CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}: {c.note}{tag(c.id, 'ollama_context')}</option>)}
+          </select>
+          <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">How much of your documents the LLM reads for each answer.</span>
         </label>
-      )}
 
-      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-        Context window
-        <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
-          {CONTEXT_OPTIONS.map(c => (
-            <option key={c.id} value={c.id}>
-              {c.label}: {c.note}{tag(c.id, 'ollama_context')}
-            </option>
-          ))}
-        </select>
-      </label>
+        <ModelPicker title="Vision model" field={field}
+          hint={`Reads photos without text and chart screenshots${visionModel ? noteOf(visionModel) : ''}.${visionModel ? needs16(visionModel) : ''}`}
+          value={visionValue} onChange={v => set('ollama_vision_model', v)}
+          options={<>
+            {chatSees && <option value="same">Same as LLM{tag('same', 'ollama_vision_model')}</option>}
+            {options('vision', 'ollama_vision_model', visionValue)}
+            <option value="off">Off (only read text in images)</option>
+          </>}
+          status={<MemoryStatus entry={visionModel ? entryFor(visionModel, 'vision') : null} sameAs={visionValue === 'same'} />}
+          busy={busyModel === visionModel} {...(visionModel ? loadButtons(visionModel, 'vision') : {})} />
 
-      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-        Image model, for photos without text
-        <select className={field} value={form.ollama_vision_model || 'off'} onChange={e => set('ollama_vision_model', e.target.value)}>
-          {chatSees && <option value="same">Same as chat model: one model for everything{tag('same', 'ollama_vision_model')}</option>}
-          {OLLAMA_VISION_MODELS.map(m => (
-            <option key={m.id} value={m.id}>
-              {m.label}: {m.note}{tag(m.id, 'ollama_vision_model')}
-            </option>
-          ))}
-          <option value="off">Off: only read text in images</option>
-        </select>
-      </label>
+        <ModelPicker title="Embedding model" field={field}
+          hint={`Finds the right passages${noteOf(form.ollama_embed_model)}. Changing it re-indexes your documents on your next question.`}
+          value={form.ollama_embed_model || 'nomic-embed-text'} onChange={v => set('ollama_embed_model', v)}
+          options={options('embedding', 'ollama_embed_model', form.ollama_embed_model)}
+          status={<MemoryStatus entry={entryFor(form.ollama_embed_model, 'embedding')} />}
+          busy={busyModel === form.ollama_embed_model} {...loadButtons(form.ollama_embed_model, 'embedding')} />
+      </div>
 
       {visionTooHeavy && !tooHeavy && (
         <div className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg p-3" role="alert">
           <strong className="block mb-1">Photos will be analyzed slowly on this computer.</strong>
-          {vision.label} needs about {visionNeed.toFixed(1)} GB, more than is free next to your system and other apps.
+          {catalogFind(visionModel)?.label || visionModel} needs about {visionNeed.toFixed(1)} GB, more than is free next to your system and other apps.
           Expect the CPU near full load and each photo taking minutes.
-          {rec.ollama_vision_model && rec.ollama_vision_model !== vision.id && ` ${OLLAMA_VISION_MODELS.find(m => m.id === rec.ollama_vision_model)?.label} runs well on this computer.`}
-          <button type="button" onClick={() => set('ollama_vision_model', rec.ollama_vision_model)}
-                  className="block mt-2 font-medium underline focus:outline-none">
-            Use the lighter image model
+          <button type="button" onClick={() => set('ollama_vision_model', rec.ollama_vision_model || 'same')} className="block mt-2 font-medium underline focus:outline-none">
+            Use the lighter vision model
           </button>
         </div>
       )}
-
       {tooHeavy && (
         <div className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 rounded-lg p-3" role="alert">
           <strong className="block mb-1">This will run slowly and use a lot of CPU on this computer.</strong>
-          {model.label} with a {ctx.label.replace(' tokens', '')} window needs about {need.toFixed(1)} GB, more than is free next to
-          your system and other apps. Ollama will run part of the model on the CPU instead: expect the CPU near full load,
-          a hot, noisy computer, other apps slowing down, and answers taking minutes instead of seconds.
-          {recModel && recCtx && ` ${recModel.label} with ${recCtx.label.replace(' tokens', '')} runs well on this computer.`}
-          <button
-            type="button"
-            onClick={() => { setCustom(false); setForm(f => ({ ...f, ollama_chat_model: rec.ollama_chat_model, ollama_context: rec.ollama_context, ollama_vision_model: rec.ollama_vision_model || f.ollama_vision_model })); }}
-            className="block mt-2 font-medium underline focus:outline-none"
-          >
+          {chatLabel} with a {ctx?.label.replace(' tokens', '')} window needs about {need.toFixed(1)} GB, more than is free next to
+          your system and other apps. Expect the CPU near full load, a hot, noisy computer, other apps slowing down, and answers
+          taking minutes instead of seconds.
+          {catalogFind(rec.ollama_chat_model)?.label && recCtx && ` ${catalogFind(rec.ollama_chat_model).label} with ${recCtx.label.replace(' tokens', '')} runs well on this computer.`}
+          <button type="button" onClick={() => setForm(f => ({ ...f, ollama_chat_model: rec.ollama_chat_model, ollama_context: rec.ollama_context, ollama_vision_model: rec.ollama_vision_model || f.ollama_vision_model }))}
+                  className="block mt-2 font-medium underline focus:outline-none">
             Use lighter models for this computer
           </button>
         </div>
       )}
 
-      <p className="text-xs text-gray-500">
-        Changed a model? Click Download models above to get it.
-      </p>
+      {problem && <p className="text-xs rounded-lg p-2 text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20" role="alert">{problem}</p>}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+          <div className="text-sm font-medium text-gray-800 dark:text-gray-200">In memory now</div>
+          {!catalog?.running ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Ollama isn't running.</p>
+            : inMemory.length === 0 ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">No models in memory. They load when you ask a question, or with Load.</p>
+            : (
+              <ul className="mt-2 space-y-2">
+                {inMemory.map(m => (
+                  <li key={m.model} className="flex items-center justify-between gap-3 text-xs">
+                    <span className="min-w-0 truncate text-gray-700 dark:text-gray-300">{m.model} <span className="text-gray-500 dark:text-gray-400">({formatBytes(m.size)})</span></span>
+                    <button type="button" className={small} disabled={busyModel === m.model} onClick={() => act('/ollama/unload', m.model, 'llm')}>
+                      {busyModel === m.model ? 'Unloading…' : 'Unload'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">Unused models are freed after a few minutes.</p>
+        </div>
+
+        <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Your models</span>
+            {!adding && (
+              <button type="button" className={small} disabled={!catalog?.running || others.length === 0} onClick={() => { setAdding(true); pickAdd(others[0]?.id || ''); }}>
+                Add a model
+              </button>
+            )}
+          </div>
+          {adding ? (
+            <div className="mt-2 space-y-2">
+              <select className={field} value={addId} onChange={e => pickAdd(e.target.value)} aria-label="Model to add">
+                {others.map(o => <option key={o.id} value={o.id}>{o.id}</option>)}
+              </select>
+              <select className={field} value={addCategory} onChange={e => setAddCategory(e.target.value)} aria-label="Use it as">
+                {allowedCategories(addId).map(c => <option key={c} value={c}>Use as {CATEGORY_NAME[c]}</option>)}
+              </select>
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" className={small} onClick={() => setAdding(false)}>Cancel</button>
+                <button type="button" onClick={addModel} disabled={!addId}
+                        className="px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 focus:outline-none">Add</button>
+              </div>
+            </div>
+          ) : added.length === 0 ? (
+            <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+              {!catalog?.running ? 'Start Ollama to add models you already have.'
+                : others.length ? 'Add models you already have in Ollama to the lists above.' : 'Models you download with Ollama can be added here.'}
+            </p>
+          ) : (
+            <ul className="mt-2 space-y-2">
+              {added.map(m => (
+                <li key={`${m.category}:${m.id}`} className="flex items-center justify-between gap-3 text-xs">
+                  <span className="min-w-0 truncate text-gray-700 dark:text-gray-300">{m.id} <span className="text-gray-500 dark:text-gray-400">({CATEGORY_NAME[m.category]})</span></span>
+                  <button type="button" onClick={() => removeModel(m)} title="Remove from DocuMind's list (the model stays in Ollama)"
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-gray-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 focus:outline-none">
+                    <Trash2 className="w-3.5 h-3.5" /> Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -1370,7 +1539,7 @@ export default function App() {
 
       {showSettings && settingsForm && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4">
-          <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-lg w-full shadow-2xl border border-gray-200 dark:border-gray-700 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-3xl w-full shadow-2xl border border-gray-200 dark:border-gray-700 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center gap-3 mb-4 text-blue-600 dark:text-blue-400">
               <Settings className="w-6 h-6" />
               <h3 className="text-lg font-semibold">AI settings</h3>

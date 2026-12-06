@@ -16,6 +16,8 @@ from pathlib import Path
 
 import httpx
 
+from . import models_list
+
 SYSTEM = platform.system()  # "Darwin", "Windows" or "Linux"
 
 # Approximate download sizes, used until Ollama reports the real ones and for the disk-space check.
@@ -26,7 +28,19 @@ SPARE_GB = 1.0          # keep at least this much free space after downloading
 RETRIES = 3             # reconnect attempts when the connection drops mid-download
 
 
+def _gb(model: str) -> float:
+    entry = models_list.find(model)
+    return (entry or {}).get("download_gb") or APPROX_GB.get(model, DEFAULT_GB)
+
+
 def role_of(model: str) -> str:
+    entry = models_list.find(model)
+    if entry:
+        if entry["category"] == "embedding":
+            return "Embedding model"
+        if entry["category"] == "vision":
+            return "Vision model"
+        return "LLM and vision model" if entry.get("vision") else "LLM"
     m = model.lower()
     if "embed" in m:
         return "Embedding model"
@@ -123,7 +137,7 @@ class Download:
     def __init__(self, url: str, models: list):
         self.url = url.rstrip("/")
         self.items = [{"model": m, "role": role_of(m), "status": "waiting",
-                       "total": int(APPROX_GB.get(m, DEFAULT_GB) * 1e9), "completed": 0, "error": None}
+                       "total": int(_gb(m) * 1e9), "completed": 0, "error": None}
                       for m in models]
         self.cancelled = threading.Event()
         self.error = None
@@ -226,7 +240,7 @@ class Download:
                     seen[digest] = done   # bytes already on disk from an earlier try don't count as speed
                 layers[digest] = [int(msg["total"]), done]
                 total = sum(t for t, _ in layers.values())
-                approx = int(APPROX_GB.get(item["model"], DEFAULT_GB) * 1e9)
+                approx = int(_gb(item["model"]) * 1e9)
                 # until the large weights file has been announced, the expected size is a better total
                 item["total"] = total if total >= approx * 0.5 else approx
                 item["completed"] = sum(c for _, c in layers.values())
@@ -279,7 +293,7 @@ def start_download(url: str, models: list) -> dict:
             return _current.snapshot()
         if not version(url):
             raise RuntimeError("Ollama isn't running. Start Ollama first.")
-        need = sum(APPROX_GB.get(m, DEFAULT_GB) for m in models)
+        need = sum(_gb(m) for m in models)
         free = free_gb()
         if free < need + SPARE_GB:
             raise RuntimeError(f"Not enough free disk space: the models need about {need:.0f} GB "
@@ -296,3 +310,68 @@ def cancel_download():
 
 def download_status():
     return _current.snapshot() if _current else None
+
+
+# ---------------------------------------------------------------- models in Ollama and in memory
+
+def _base(name: str) -> str:
+    return name[:-len(":latest")] if name.endswith(":latest") else name
+
+
+def same_model(a: str, b: str) -> bool:
+    return _base(a) == _base(b)
+
+
+def installed(url: str) -> list:
+    """Names of the models downloaded in Ollama (":latest" dropped)."""
+    r = httpx.get(f"{url.rstrip('/')}/api/tags", timeout=5)
+    r.raise_for_status()
+    return [_base(m.get("name") or m.get("model")) for m in r.json().get("models", [])]
+
+
+def loaded(url: str) -> list:
+    """Models in memory right now: name, memory in bytes, and when Ollama frees them."""
+    r = httpx.get(f"{url.rstrip('/')}/api/ps", timeout=5)
+    r.raise_for_status()
+    return [{"model": _base(m.get("name") or m.get("model")), "size": m.get("size_vram") or m.get("size") or 0,
+             "expires_at": m.get("expires_at")} for m in r.json().get("models", [])]
+
+
+def capabilities(url: str, model: str) -> list:
+    """What a model can do, from Ollama: e.g. ["completion", "vision"] or ["embedding"]."""
+    try:
+        r = httpx.post(f"{url.rstrip('/')}/api/show", json={"model": model}, timeout=10)
+        if r.status_code == 200:
+            return list(r.json().get("capabilities") or [])
+    except (httpx.HTTPError, ValueError):
+        pass
+    return []
+
+
+LOAD_KEEP_ALIVE = "10m"   # a model loaded from Settings stays in memory this long when unused
+
+
+def load(url: str, model: str, category: str, context: int) -> None:
+    """Load a model into memory now, so the next answer doesn't wait for it."""
+    base = url.rstrip("/")
+    if category == "embedding":
+        r = httpx.post(f"{base}/api/embed", json={"model": model, "input": "DocuMind", "keep_alive": LOAD_KEEP_ALIVE}, timeout=300)
+    else:
+        # the same window DocuMind uses for answers, or Ollama would load the model again later
+        r = httpx.post(f"{base}/api/generate", json={"model": model, "keep_alive": LOAD_KEEP_ALIVE,
+                                                     "options": {"num_ctx": int(context)}}, timeout=300)
+    if r.status_code == 404:
+        raise RuntimeError(f"{model} isn't downloaded yet. Download it first.")
+    if r.status_code >= 400:
+        detail = r.text[:200]
+        if "memory" in detail.lower():
+            raise RuntimeError(f"Not enough free memory to load {model}. Unload another model or close some apps.")
+        raise RuntimeError(f"Ollama couldn't load {model}: {detail}")
+
+
+def unload(url: str, model: str) -> None:
+    """Free a model's memory now."""
+    base = url.rstrip("/")
+    r = httpx.post(f"{base}/api/generate", json={"model": model, "keep_alive": 0}, timeout=30)
+    if r.status_code >= 400:   # embedding models don't generate text: unload through /api/embed
+        httpx.post(f"{base}/api/embed", json={"model": model, "input": [], "keep_alive": 0}, timeout=30)

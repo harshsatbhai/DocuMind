@@ -18,7 +18,7 @@ import httpx
 import openai
 from openai import OpenAI
 
-from . import appdata, redact
+from . import appdata, models_list, redact
 from .appdata import load_settings
 
 NVIDIA_URL = os.environ.get("DOCUMIND_NVIDIA_URL", "https://integrate.api.nvidia.com/v1")  # override for tests
@@ -99,12 +99,9 @@ def _config(settings=None) -> dict:
     }
 
 
-# Ollama chat models that also read images, so they can be their own image model.
-MULTIMODAL_PREFIXES = ("qwen3.5", "qwen3-vl", "gemma3", "gemma4", "llava", "llama3.2-vision", "mistral-small3")
-
-
 def sees_images(model: str) -> bool:
-    return (model or "").lower().startswith(MULTIMODAL_PREFIXES)
+    """Whether an Ollama model reads images itself (see DocuMind's Models List)."""
+    return models_list.sees_images(model)
 
 
 def _ollama_vision_model(s: dict):
@@ -159,11 +156,15 @@ def _with_retry(call, what: str, cfg: dict, attempts=None):
 
 
 def _prefix(cfg, texts, kind):
-    # nomic-embed-text was trained with task prefixes; other Ollama models take plain text.
-    if cfg["provider"] == "ollama" and "nomic-embed" in cfg["embed_model"]:
-        tag = "search_query: " if kind == "query" else "search_document: "
-        return [tag + t for t in texts]
-    return texts
+    # Ollama embedding models were trained with their own task prefixes (DocuMind's Models List);
+    # models the user added take plain text.
+    if cfg["provider"] != "ollama":
+        return texts
+    query, passage = models_list.prefixes(cfg["embed_model"])
+    if not query and not passage and "nomic-embed" in cfg["embed_model"]:
+        query, passage = "search_query: ", "search_document: "
+    tag = query if kind == "query" else passage
+    return [tag + t for t in texts] if tag else texts
 
 
 def embed(texts: list[str], kind: str = "passage", progress=None, settings=None, attempts=None) -> list[list[float]]:
@@ -300,7 +301,11 @@ SYSTEM_RESERVE_GB = 3.5        # the operating system, DocuMind and a browser
 
 
 def model_memory_gb(model: str, context: int) -> float:
-    weights, per_1k = _MODEL_MEMORY.get(model, (6.0, 0.13))
+    m = models_list.find(model)
+    if m and m.get("weights_gb"):
+        weights, per_1k = m["weights_gb"], m.get("cache_per_1k_gb", 0.13)
+    else:
+        weights, per_1k = _MODEL_MEMORY.get(model, (6.0, 0.13))
     return weights + per_1k * context / 1024 + 0.5
 
 

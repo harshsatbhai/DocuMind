@@ -8,6 +8,7 @@ user's own computer:
     Linux    ~/.local/share/com.documind.app
 """
 import json
+import re
 import os
 import sys
 import threading
@@ -80,6 +81,7 @@ DEFAULT_SETTINGS = {
     "ollama_vision_model": "same",            # "same" = the chat model; "off" turns photo analysis off
 }
 _lock = threading.Lock()
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,120}$")
 
 
 def _settings_path() -> Path:
@@ -113,8 +115,12 @@ def save_settings(changes: dict) -> dict:
             current["secrets_in_answers"] = "masked"
         if current["ollama_context"] not in CONTEXT_CHOICES:
             current["ollama_context"] = DEFAULT_SETTINGS["ollama_context"]
-        if current["ollama_vision_model"] not in VISION_CHOICES:
+        # "same", "off", or any Ollama model name (from DocuMind's Models List or added by the user)
+        if current["ollama_vision_model"] not in VISION_CHOICES and not _MODEL_NAME.match(current["ollama_vision_model"]):
             current["ollama_vision_model"] = DEFAULT_SETTINGS["ollama_vision_model"]
+        for key in ("ollama_chat_model", "ollama_embed_model"):
+            if not _MODEL_NAME.match(current[key]):
+                current[key] = DEFAULT_SETTINGS[key]
         path = _settings_path()
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(current, indent=2))
@@ -153,7 +159,7 @@ def images_dir() -> Path:
 def delete_settings():
     """Remove saved settings, including the NVIDIA API key; defaults apply again."""
     with _lock:
-        for name in ("settings.json", "settings.tmp"):
+        for name in ("settings.json", "settings.tmp", "models.json", "models.tmp"):
             try:
                 (data_dir() / name).unlink()
             except FileNotFoundError:
