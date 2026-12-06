@@ -243,6 +243,54 @@ async def ollama_add_model(body: ModelIn):
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
+class DetectIn(BaseModel):
+    model: str
+
+def _categories_for(caps: list) -> list:
+    """Where a model fits in DocuMind, from what Ollama says it can do."""
+    if "embedding" in caps:
+        return ["embedding"]
+    if "completion" in caps:
+        return ["llm", "vision"] if "vision" in caps else ["llm"]
+    return []
+
+@app.post("/ollama/models/detect")
+async def ollama_detect_model(body: DetectIn):
+    """Add your models, step 2: what a model is (LLM, vision model, embedding model)."""
+    _desktop_only()
+    name = _check_model(body.model)
+    url = _ollama_url()
+    def check():
+        have = ollama_setup.installed(url)
+        if not any(ollama_setup.same_model(name, n) for n in have):
+            return None
+        return ollama_setup.capabilities(url, name)
+    try:
+        caps = await run_in_threadpool(check)
+    except httpx.HTTPError:
+        raise HTTPException(status_code=503, detail="Can't reach Ollama. Is it running?")
+    if caps is None:
+        raise HTTPException(status_code=404, detail=f"{name} isn't in Ollama. Download it first, then try again.")
+    return {"model": name, "capabilities": caps, "categories": _categories_for(caps)}
+
+@app.post("/ollama/models/auto")
+async def ollama_add_detected(body: DetectIn):
+    """Add your models, step 3: add a model to every list it fits (an LLM that reads images also
+    becomes a vision model)."""
+    detected = await ollama_detect_model(body)
+    if not detected["categories"]:
+        raise HTTPException(status_code=400, detail="DocuMind couldn't tell what this model does. Choose where it fits.")
+    added = []
+    for category in detected["categories"]:
+        if models_list.is_listed(detected["model"], category):
+            continue
+        try:
+            models_list.add(detected["model"], category, vision="vision" in detected["capabilities"])
+            added.append(category)
+        except ValueError:
+            added.append(category)   # already in the list: nothing to do
+    return {**detected, "added": added}
+
 @app.delete("/ollama/models")
 def ollama_remove_model(model: str, category: str):
     """Take a model the user added off DocuMind's list (Ollama keeps its files)."""

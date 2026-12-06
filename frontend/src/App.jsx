@@ -627,13 +627,155 @@ function MemoryStatus({ entry, sameAs }) {
   return <span className="inline-flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400"><span className="w-2 h-2 rounded-full bg-gray-300 dark:bg-gray-600" />Not in memory</span>;
 }
 
+// "Add your models": 1. choose a model you have in Ollama, 2. DocuMind detects what it is,
+// 3. it's added to the right lists (LLM, Vision model, Embedding model).
+const kindText = (cats) => cats.includes('embedding') ? 'an embedding model'
+  : cats.includes('vision') ? 'an LLM that also reads images' : cats.includes('llm') ? 'an LLM' : 'a model of unknown type';
+const capsText = (caps) => caps.includes('embedding') ? 'Embedding model' : caps.includes('vision') ? 'LLM, reads images' : caps.includes('completion') ? 'LLM' : '';
+
+function AddModelsWizard({ others, running, onRefresh, onClose, onUse }) {
+  const [step, setStep] = useState(1);
+  const [picked, setPicked] = useState(others[0]?.id || '');
+  const [detected, setDetected] = useState(null);      // {model, capabilities, categories}
+  const [manual, setManual] = useState('llm');           // when Ollama can't say what a model is
+  const [result, setResult] = useState(null);           // {model, added: [...]}
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  useEffect(() => { if (!picked && others[0]) setPicked(others[0].id); }, [others, picked]);
+  const post = (path, body) => apiJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .catch(() => ({ ok: false, data: { detail: "Couldn't reach Ollama. Is it running?" } }));
+
+  const check = async () => {
+    setBusy(true); setProblem('');
+    const { ok, data } = await post('/ollama/models/detect', { model: picked });
+    setBusy(false);
+    if (!ok) { setProblem(data.detail || "Couldn't check this model."); return; }
+    setDetected(data); setStep(2);
+  };
+  const add = async () => {
+    setBusy(true); setProblem('');
+    let res;
+    if (detected.categories.length) {
+      res = await post('/ollama/models/auto', { model: detected.model });
+      if (res.ok) res.data = { model: detected.model, added: detected.categories };
+    } else {
+      res = await post('/ollama/models', { model: detected.model, category: manual });
+      if (res.ok) res.data = { model: detected.model, added: [manual] };
+      else if (res.data?.detail?.includes('already')) res = { ok: true, data: { model: detected.model, added: [manual] } };
+    }
+    setBusy(false);
+    if (!res.ok) { setProblem(res.data.detail || "Couldn't add the model."); return; }
+    setResult(res.data); setStep(3); onRefresh();
+  };
+  const again = () => { setStep(1); setDetected(null); setResult(null); setPicked(''); setProblem(''); onRefresh(); };
+  const steps = ['Choose a model', 'Check it', 'Done'];
+  const primary = "px-4 py-2 text-sm font-medium rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2";
+  const secondary = "px-4 py-2 text-sm font-medium rounded-xl border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none";
+
+  return (
+    <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/40" role="dialog" aria-modal="true" aria-labelledby="add-models-title">
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-2xl p-6">
+        <div className="flex items-center justify-between gap-3">
+          <h3 id="add-models-title" className="text-lg font-semibold text-gray-900 dark:text-white">Add your models</h3>
+          <button type="button" onClick={onClose} aria-label="Close" className="p-1 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none"><X className="w-5 h-5" /></button>
+        </div>
+        <ol className="mt-4 mb-5 flex items-center gap-2 text-xs" aria-label="Steps">
+          {steps.map((label, i) => (
+            <li key={label} className="flex items-center gap-2 min-w-0" aria-current={step === i + 1 ? 'step' : undefined}>
+              <span className={`w-5 h-5 shrink-0 rounded-full flex items-center justify-center font-semibold ${step > i + 1 ? 'bg-green-500 text-white' : step === i + 1 ? 'bg-blue-600 text-white' : 'bg-gray-100 dark:bg-gray-700 text-gray-500'}`}>
+                {step > i + 1 ? '✓' : i + 1}
+              </span>
+              <span className={`truncate ${step === i + 1 ? 'font-medium text-gray-900 dark:text-gray-100' : 'text-gray-500 dark:text-gray-400'}`}>{label}</span>
+              {i < steps.length - 1 && <span className="w-4 h-px bg-gray-300 dark:bg-gray-600 shrink-0" />}
+            </li>
+          ))}
+        </ol>
+
+        {step === 1 && (
+          !running ? (
+            <p className="text-sm text-gray-600 dark:text-gray-300">Start Ollama first. Your models are the ones you've downloaded with Ollama.</p>
+          ) : others.length === 0 ? (
+            <div className="text-sm text-gray-600 dark:text-gray-300">
+              <p>You don't have other models in Ollama yet. Download one in Terminal, for example:</p>
+              <CopyCommand text="ollama pull mistral" />
+              <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Find more models at ollama.com/search. When the download finishes, click Check again.</p>
+              <div className="mt-5 flex justify-end gap-2">
+                <button type="button" className={secondary} onClick={onClose}>Close</button>
+                <button type="button" className={primary} onClick={onRefresh}>Check again</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <p className="text-sm text-gray-600 dark:text-gray-300 mb-3">Choose a model you've already downloaded with Ollama.</p>
+              <div className="max-h-64 overflow-y-auto space-y-2" role="radiogroup" aria-label="Models in Ollama">
+                {others.map(o => (
+                  <label key={o.id} className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 cursor-pointer text-sm ${picked === o.id ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20' : 'border-gray-200 dark:border-gray-700 hover:border-gray-300'}`}>
+                    <span className="flex items-center gap-3 min-w-0">
+                      <input type="radio" name="add-model" checked={picked === o.id} onChange={() => setPicked(o.id)} />
+                      <span className="truncate text-gray-900 dark:text-gray-100">{o.id}</span>
+                    </span>
+                    {capsText(o.capabilities || []) && <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">{capsText(o.capabilities)}</span>}
+                  </label>
+                ))}
+              </div>
+              {problem && <p className="mt-3 text-xs text-red-700 dark:text-red-400" role="alert">{problem}</p>}
+              <div className="mt-5 flex justify-end gap-2">
+                <button type="button" className={secondary} onClick={onClose}>Cancel</button>
+                <button type="button" className={primary} disabled={!picked || busy} onClick={check}>{busy ? 'Checking…' : 'Next'}</button>
+              </div>
+            </>
+          )
+        )}
+
+        {step === 2 && detected && (
+          <>
+            {detected.categories.length ? (
+              <div className="text-sm text-gray-700 dark:text-gray-300">
+                <p><strong className="text-gray-900 dark:text-gray-100">{detected.model}</strong> is {kindText(detected.categories)}.</p>
+                <p className="mt-2">DocuMind will add it to: <strong>{detected.categories.map(c => CATEGORY_NAME[c]).join(' and ')}</strong>.</p>
+              </div>
+            ) : (
+              <div className="text-sm text-gray-700 dark:text-gray-300">
+                <p>Ollama didn't say what <strong>{detected.model}</strong> does. Choose where it fits:</p>
+                <select className="mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-sm" value={manual} onChange={e => setManual(e.target.value)} aria-label="Use it as">
+                  {['llm', 'vision', 'embedding'].map(c => <option key={c} value={c}>{CATEGORY_NAME[c]}</option>)}
+                </select>
+              </div>
+            )}
+            {problem && <p className="mt-3 text-xs text-red-700 dark:text-red-400" role="alert">{problem}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" className={secondary} onClick={() => { setStep(1); setProblem(''); }}>Back</button>
+              <button type="button" className={primary} disabled={busy} onClick={add}>{busy ? 'Adding…' : 'Add model'}</button>
+            </div>
+          </>
+        )}
+
+        {step === 3 && result && (
+          <>
+            <p className="text-sm text-gray-700 dark:text-gray-300">
+              <CheckCircle2 className="inline w-4 h-4 mr-1 -mt-0.5 text-green-600" aria-hidden="true" />
+              Added <strong className="text-gray-900 dark:text-gray-100">{result.model}</strong> to {result.added.map(c => CATEGORY_NAME[c]).join(' and ')}.
+              You can choose it in {result.added.length > 1 ? 'those lists' : 'that list'} any time.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <button type="button" className={secondary} onClick={again}>Add another</button>
+              <button type="button" className={secondary} onClick={onClose}>Done</button>
+              <button type="button" className={primary} onClick={() => { onUse(result.model, result.added[0]); onClose(); }}>
+                Use it as {CATEGORY_NAME[result.added[0]]}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function OllamaSettings({ form, setForm }) {
   const [catalog, setCatalog] = useState(null);          // {running, models, other_installed, loaded}
   const [busyModel, setBusyModel] = useState('');
   const [problem, setProblem] = useState('');
-  const [adding, setAdding] = useState(false);
-  const [addId, setAddId] = useState('');
-  const [addCategory, setAddCategory] = useState('llm');
+  const [wizard, setWizard] = useState(false);
   const set = (key, value) => setForm(f => ({ ...f, [key]: value }));
   const rec = form.recommended || {};
   const ram = form.ram_gb || 0;
@@ -703,14 +845,6 @@ function OllamaSettings({ form, setForm }) {
     return e.loaded ? { onUnload: () => act('/ollama/unload', id, category) } : { onLoad: () => act('/ollama/load', id, category) };
   };
 
-  const addModel = async () => {
-    setProblem('');
-    const { ok, data } = await apiJson('/ollama/models', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: addId, category: addCategory }) });
-    if (!ok) { setProblem(data.detail || "Couldn't add the model."); return; }
-    setAdding(false); setAddId('');
-    await refresh();
-  };
   const removeModel = async (m) => {
     setProblem('');
     const { ok, data } = await apiJson(`/ollama/models?model=${encodeURIComponent(m.id)}&category=${m.category}`, { method: 'DELETE' });
@@ -720,15 +854,18 @@ function OllamaSettings({ form, setForm }) {
     await refresh();
   };
   const others = catalog?.other_installed || [];
-  const capsFor = (id) => (others.find(o => o.id === id)?.capabilities) || [];
-  const allowedCategories = (id) => {
-    const caps = capsFor(id);
-    if (!caps.length) return ['llm', 'vision', 'embedding'];
-    if (caps.includes('embedding')) return ['embedding'];
-    return caps.includes('vision') ? ['llm', 'vision'] : ['llm'];
+  const useModel = (id, category) => category === 'llm' ? chooseLLM(id) : set(SETTING_KEY[category], id);
+  // under a dropdown showing a model the user added: take it off DocuMind's list
+  const removeLink = (id, category) => {
+    const e = models.find(m => m.id === id && m.category === category && m.source === 'user_added');
+    if (!e) return null;
+    return (
+      <button type="button" onClick={() => removeModel(e)} title="Takes it off this list. The model stays in Ollama."
+              className="mt-2 inline-flex items-center gap-1 text-xs text-gray-500 hover:text-red-700 dark:hover:text-red-400 focus:outline-none">
+        <Trash2 className="w-3.5 h-3.5" /> Remove {id} from this list
+      </button>
+    );
   };
-  const pickAdd = (id) => { setAddId(id); setAddCategory(allowedCategories(id)[0]); };
-  const added = models.filter(m => m.source === 'user_added');
   const inMemory = catalog?.loaded || [];
   const small = "px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none disabled:opacity-50";
 
@@ -740,6 +877,7 @@ function OllamaSettings({ form, setForm }) {
           value={form.ollama_chat_model} onChange={chooseLLM}
           options={options('llm', 'ollama_chat_model', form.ollama_chat_model)}
           status={<MemoryStatus entry={entryFor(form.ollama_chat_model, 'llm')} />}
+          extra={removeLink(form.ollama_chat_model, 'llm')}
           busy={busyModel === form.ollama_chat_model} {...loadButtons(form.ollama_chat_model, 'llm')} />
 
         <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
@@ -759,6 +897,7 @@ function OllamaSettings({ form, setForm }) {
             <option value="off">Off (only read text in images)</option>
           </>}
           status={<MemoryStatus entry={visionModel ? entryFor(visionModel, 'vision') : null} sameAs={visionValue === 'same'} />}
+          extra={visionModel ? removeLink(visionModel, 'vision') : null}
           busy={busyModel === visionModel} {...(visionModel ? loadButtons(visionModel, 'vision') : {})} />
 
         <ModelPicker title="Embedding model" field={field}
@@ -766,6 +905,7 @@ function OllamaSettings({ form, setForm }) {
           value={form.ollama_embed_model || 'nomic-embed-text'} onChange={v => set('ollama_embed_model', v)}
           options={options('embedding', 'ollama_embed_model', form.ollama_embed_model)}
           status={<MemoryStatus entry={entryFor(form.ollama_embed_model, 'embedding')} />}
+          extra={removeLink(form.ollama_embed_model, 'embedding')}
           busy={busyModel === form.ollama_embed_model} {...loadButtons(form.ollama_embed_model, 'embedding')} />
       </div>
 
@@ -795,69 +935,35 @@ function OllamaSettings({ form, setForm }) {
 
       {problem && <p className="text-xs rounded-lg p-2 text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20" role="alert">{problem}</p>}
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-          <div className="text-sm font-medium text-gray-800 dark:text-gray-200">In memory now</div>
-          {!catalog?.running ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Ollama isn't running.</p>
-            : inMemory.length === 0 ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">No models in memory. They load when you ask a question, or with Load.</p>
-            : (
-              <ul className="mt-2 space-y-2">
-                {inMemory.map(m => (
-                  <li key={m.model} className="flex items-center justify-between gap-3 text-xs">
-                    <span className="min-w-0 truncate text-gray-700 dark:text-gray-300">{m.model} <span className="text-gray-500 dark:text-gray-400">({formatBytes(m.size)})</span></span>
-                    <button type="button" className={small} disabled={busyModel === m.model} onClick={() => act('/ollama/unload', m.model, 'llm')}>
-                      {busyModel === m.model ? 'Unloading…' : 'Unload'}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">Unused models are freed after a few minutes.</p>
-        </div>
+      <div>
+        <button type="button" onClick={() => setWizard(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+          <span aria-hidden="true" className="text-base leading-none">+</span> Add your models
+        </button>
+        <span className="ml-3 text-xs text-gray-500 dark:text-gray-400">Use models you've already downloaded with Ollama.</span>
+      </div>
 
-        <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Your models</span>
-            {!adding && (
-              <button type="button" className={small} disabled={!catalog?.running || others.length === 0} onClick={() => { setAdding(true); pickAdd(others[0]?.id || ''); }}>
-                Add a model
-              </button>
-            )}
-          </div>
-          {adding ? (
-            <div className="mt-2 space-y-2">
-              <select className={field} value={addId} onChange={e => pickAdd(e.target.value)} aria-label="Model to add">
-                {others.map(o => <option key={o.id} value={o.id}>{o.id}</option>)}
-              </select>
-              <select className={field} value={addCategory} onChange={e => setAddCategory(e.target.value)} aria-label="Use it as">
-                {allowedCategories(addId).map(c => <option key={c} value={c}>Use as {CATEGORY_NAME[c]}</option>)}
-              </select>
-              <div className="flex justify-end gap-2 pt-1">
-                <button type="button" className={small} onClick={() => setAdding(false)}>Cancel</button>
-                <button type="button" onClick={addModel} disabled={!addId}
-                        className="px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 focus:outline-none">Add</button>
-              </div>
-            </div>
-          ) : added.length === 0 ? (
-            <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-              {!catalog?.running ? 'Start Ollama to add models you already have.'
-                : others.length ? 'Add models you already have in Ollama to the lists above.' : 'Models you download with Ollama can be added here.'}
-            </p>
-          ) : (
+      <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+        <div className="text-sm font-medium text-gray-800 dark:text-gray-200">In memory now</div>
+        {!catalog?.running ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Ollama isn't running.</p>
+          : inMemory.length === 0 ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">No models in memory. They load when you ask a question, or with Load.</p>
+          : (
             <ul className="mt-2 space-y-2">
-              {added.map(m => (
-                <li key={`${m.category}:${m.id}`} className="flex items-center justify-between gap-3 text-xs">
-                  <span className="min-w-0 truncate text-gray-700 dark:text-gray-300">{m.id} <span className="text-gray-500 dark:text-gray-400">({CATEGORY_NAME[m.category]})</span></span>
-                  <button type="button" onClick={() => removeModel(m)} title="Remove from DocuMind's list (the model stays in Ollama)"
-                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-gray-500 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20 focus:outline-none">
-                    <Trash2 className="w-3.5 h-3.5" /> Remove
+              {inMemory.map(m => (
+                <li key={m.model} className="flex items-center justify-between gap-3 text-xs">
+                  <span className="min-w-0 truncate text-gray-700 dark:text-gray-300">{m.model} <span className="text-gray-500 dark:text-gray-400">({formatBytes(m.size)})</span></span>
+                  <button type="button" className={small} disabled={busyModel === m.model} onClick={() => act('/ollama/unload', m.model, 'llm')}>
+                    {busyModel === m.model ? 'Unloading…' : 'Unload'}
                   </button>
                 </li>
               ))}
             </ul>
           )}
-        </div>
+        <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">Unused models are freed after a few minutes.</p>
       </div>
+
+      {wizard && <AddModelsWizard others={others} running={!!catalog?.running} onRefresh={refresh}
+                                  onClose={() => setWizard(false)} onUse={useModel} />}
     </div>
   );
 }
