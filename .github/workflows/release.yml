@@ -26,7 +26,7 @@ jobs:
             target: aarch64-apple-darwin
             python-arch: arm64
             args: --target aarch64-apple-darwin
-          - platform: macos-latest          # Intel Macs: x64 Python under Rosetta builds an Intel backend
+          - platform: macos-15-intel        # Intel Macs: built on GitHub's Intel Mac runner
             target: x86_64-apple-darwin
             python-arch: x64
             args: --target x86_64-apple-darwin
