@@ -81,21 +81,162 @@ In **Settings → Online (NVIDIA)**, paste your NVIDIA API key (free from
 [build.nvidia.com](https://build.nvidia.com)). DocuMind tests the key straight away; no restart is
 needed. One key covers answering, image analysis and search.
 
-## How it works
+## Architecture
 
+DocuMind is a desktop app with two parts on your computer:
+
+- **App**: the window you use, built with [Tauri 2](https://tauri.app) and React (`frontend/`).
+- **Engine**: a Python program (`backend/`) that starts hidden next to the app. It reads files,
+  searches and talks to the AI. It listens only on `127.0.0.1`, and only the app can use it
+  (a random token, new each launch).
+- **Storage**: SQLite in DocuMind's data folder (macOS `~/Library/Application Support/com.documind.app`,
+  Windows `%APPDATA%\com.documind.app`, Linux `~/.local/share/com.documind.app`): passages, their
+  vectors, chats, and photos kept for a second look.
+
+The AI runs either offline through Ollama (the default) or online through NVIDIA. In the diagrams,
+blue boxes run in DocuMind's engine, green ones in Ollama on your computer, amber ones at NVIDIA over
+the internet, and grey is storage on your computer.
+
+### Offline AI (default)
+
+#### Adding a document
+
+```mermaid
+flowchart TB
+  you(["You add a file"]):::person --> read["Read the file<br/>PDF, Word, Excel, PowerPoint, code, images"]:::engine
+  read --> text["Text, tables, slides,<br/>chart data, code"]:::engine
+  read --> ocr["Text in scans and photos<br/>Tesseract OCR"]:::engine
+  read --> photo["Photo without text"]:::engine
+  photo -- "photo" --> vis["Vision model<br/>Qwen 3.5 in Ollama"]:::local
+  vis -- "description" --> split
+  text --> split["Split into passages"]:::engine
+  ocr --> split
+  split -- "passages" --> emb["Embedding model<br/>nomic-embed-text in Ollama"]:::local
+  emb -- "vectors" --> db[("SQLite on your computer<br/>passages, vectors, photos")]:::store
+  classDef engine fill:#EAF1FF,stroke:#3A63E0,color:#0B1B3F
+  classDef local fill:#E8F7EE,stroke:#1F9D55,color:#0B2E1A
+  classDef cloud fill:#FFF4E0,stroke:#D98A00,color:#3D2600
+  classDef store fill:#F1F3F6,stroke:#6B7280,color:#111827
+  classDef person fill:#FFFFFF,stroke:#111827,color:#111827
 ```
-Upload → read and split into passages (OCR for scans, chart data for slides, image model for photos)
-       → turn each passage into an embedding (nomic-embed-text) → store in SQLite on your computer
 
-Question → find the most relevant passages → the language model answers from them, with sources
+1. The engine reads the file: text from PDFs and Word files, rows from spreadsheets, slides and
+   the data behind their charts, code split by function.
+2. Text in scans, screenshots and photos is read with Tesseract OCR. A photo with no text (a product,
+   a part) is described by the vision model instead, and the photo is kept for later questions.
+3. The text is split into passages of up to about 1,500 characters.
+4. The embedding model turns each passage into a vector (a list of numbers that captures its meaning),
+   and both are saved in SQLite.
+
+#### Asking a question
+
+```mermaid
+flowchart TB
+  you(["You ask a question"]):::person --> emb["Embedding model<br/>turns the question into a vector"]:::local
+  emb --> search["Find the 15 closest passages<br/>in the documents you selected"]:::engine
+  db[("SQLite<br/>passages, vectors, photos")]:::store --> search
+  search --> isphoto{"Best match<br/>is a photo?"}:::engine
+  isphoto -- "no" --> prompt["Prompt: passages + question<br/>+ DocuMind's rules"]:::engine
+  isphoto -- "yes: add the photo" --> prompt
+  prompt --> llm["LLM, also reads photos<br/>Qwen 3.5 in Ollama"]:::local
+  llm --> tidy["Tidy the answer,<br/>save it in your chat"]:::engine
+  tidy --> answer(["Answer"]):::person
+  classDef engine fill:#EAF1FF,stroke:#3A63E0,color:#0B1B3F
+  classDef local fill:#E8F7EE,stroke:#1F9D55,color:#0B2E1A
+  classDef cloud fill:#FFF4E0,stroke:#D98A00,color:#3D2600
+  classDef store fill:#F1F3F6,stroke:#6B7280,color:#111827
+  classDef person fill:#FFFFFF,stroke:#111827,color:#111827
 ```
 
-- **App**: [Tauri 2](https://tauri.app) with a React interface (`frontend/`).
-- **Engine**: a Python backend (`backend/`) that runs hidden next to the app, listening only on
-  `127.0.0.1` with a random token.
-- **Storage**: SQLite in the app-data folder
-  (macOS `~/Library/Application Support/com.documind.app`,
-  Windows `%APPDATA%\com.documind.app`, Linux `~/.local/share/com.documind.app`).
+1. The question is turned into a vector by the same embedding model.
+2. The engine finds the 15 passages whose vectors are closest to it, from the documents you selected.
+   If you switched embedding models, older documents are re-indexed first.
+3. If the best match is a photo, the vision model looks at the photo again, so it answers from what it
+   sees, not only from its earlier description.
+4. The passages, your question and DocuMind's rules (answer from the documents, say where the answer
+   comes from) go to the LLM.
+5. The answer is tidied, shown and saved in your chat history.
+
+Qwen 3.5 both answers and reads images, so a single model stays in memory. Models that can't read
+images get a separate vision model, and DocuMind loads one at a time when memory is short.
+
+### Online AI (NVIDIA)
+
+#### Adding a document
+
+```mermaid
+flowchart TB
+  you(["You add a file"]):::person --> read["Read the file<br/>PDF, Word, Excel, PowerPoint, code, images"]:::engine
+  read --> text["Text, tables, slides,<br/>chart data, code"]:::engine
+  read --> ocr["Text in scans and photos<br/>Tesseract OCR"]:::engine
+  read --> photo["Photo without text"]:::engine
+  photo -- "photo" --> vis["NVIDIA vision model<br/>Nemotron 3.5 Super VL"]:::cloud
+  vis -- "description" --> split
+  text --> split["Split into passages"]:::engine
+  ocr --> split
+  split --> hide["Hide secrets<br/>keys, passwords, card numbers<br/>become placeholders"]:::engine
+  hide -- "passages, secrets hidden" --> emb["NVIDIA embedding model<br/>Nemotron 3.5 Embed 1B"]:::cloud
+  emb -- "vectors" --> db[("SQLite on your computer<br/>original passages, vectors, photos")]:::store
+  split -- "original passages" --> db
+  classDef engine fill:#EAF1FF,stroke:#3A63E0,color:#0B1B3F
+  classDef local fill:#E8F7EE,stroke:#1F9D55,color:#0B2E1A
+  classDef cloud fill:#FFF4E0,stroke:#D98A00,color:#3D2600
+  classDef store fill:#F1F3F6,stroke:#6B7280,color:#111827
+  classDef person fill:#FFFFFF,stroke:#111827,color:#111827
+```
+
+1. Reading, OCR and chart data happen on your computer, as with offline AI.
+2. Photos without text are sent to NVIDIA's vision model to be described. The description is saved on
+   your computer.
+3. Before any text goes to NVIDIA, DocuMind replaces secrets with placeholders such as
+   `[STRIPE_SECRET_KEY_c40097 live, ending noGM]`: API keys and tokens, private keys, passwords,
+   passwords in web addresses, and card numbers. The real values never leave your computer.
+4. NVIDIA's embedding model turns the passages into vectors. The vectors and the **original**
+   passages are saved in SQLite on your computer.
+
+#### Asking a question
+
+```mermaid
+flowchart TB
+  you(["You ask a question"]):::person --> hideq["Hide secrets<br/>in the question"]:::engine
+  hideq --> emb["NVIDIA embedding model<br/>turns the question into a vector"]:::cloud
+  emb --> search["Find the 15 closest passages<br/>on your computer"]:::engine
+  db[("SQLite<br/>original passages, vectors, photos")]:::store --> search
+  search --> hidep["Hide secrets in the prompt<br/>the placeholder table stays here"]:::engine
+  hidep --> isphoto{"Best match<br/>is a photo?"}:::engine
+  isphoto -- "no" --> llm["NVIDIA LLM<br/>Nemotron 3 Ultra"]:::cloud
+  isphoto -- "yes, with the photo" --> vis["NVIDIA vision model<br/>Nemotron 3.5 Super VL"]:::cloud
+  llm -- "answer with placeholders" --> restore["Put the values back<br/>masked ••••4242 or full, your choice"]:::engine
+  vis -- "answer with placeholders" --> restore
+  restore --> tidy["Tidy the answer,<br/>save it in your chat"]:::engine
+  tidy --> answer(["Answer"]):::person
+  classDef engine fill:#EAF1FF,stroke:#3A63E0,color:#0B1B3F
+  classDef local fill:#E8F7EE,stroke:#1F9D55,color:#0B2E1A
+  classDef cloud fill:#FFF4E0,stroke:#D98A00,color:#3D2600
+  classDef store fill:#F1F3F6,stroke:#6B7280,color:#111827
+  classDef person fill:#FFFFFF,stroke:#111827,color:#111827
+```
+
+1. The question (secrets hidden) is turned into a vector by NVIDIA's embedding model.
+2. The search happens on your computer: the 15 closest passages from the documents you selected.
+3. The passages and question are sent to NVIDIA's LLM with secrets hidden. The table that links each
+   placeholder to its real value stays on your computer.
+4. If the best match is a photo, the photo goes to NVIDIA's vision model too, so it answers from
+   what it sees.
+5. The answer comes back with placeholders, and DocuMind puts the values back on your computer:
+   masked (`sk_live_••••noGM`, `••••4242`) by default, or in full if you chose that in Settings.
+
+### What leaves your computer
+
+| | Offline AI (default) | Online AI (NVIDIA) |
+|---|---|---|
+| Your files | Never | Never: only text passages taken from them |
+| Document text | Never | Yes, with secrets hidden |
+| Your questions | Never | Yes, with secrets hidden |
+| Photos without text | Never | Yes, to be described and to answer questions about them |
+| Passwords, API keys, card numbers | Never | Never: replaced with placeholders first |
+| Vectors, chats, settings | Stay on your computer | Stay on your computer |
+| Update check | The newest version number, from GitHub | The same |
 
 ## Build from source
 
