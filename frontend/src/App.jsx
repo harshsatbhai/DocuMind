@@ -1318,7 +1318,6 @@ export default function App() {
   const [backendError, setBackendError] = useState(null);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
   const [engineReady, setEngineReady] = useState(!isDesktop);
-  const [launchText, setLaunchText] = useState('Starting up…');
   const [showScrollFade, setShowScrollFade] = useState(false);
   const [update, setUpdate] = useState(null);           // a newer version, from the update check
   const [appVersion, setAppVersion] = useState('');
@@ -1392,7 +1391,6 @@ export default function App() {
       const shownAt = Date.now();
       try {
         await getBackend();          // desktop: waits until the local engine answers
-        setLaunchText('Loading your documents and chats…');
         const lim = await apiJson('/limits');
         if (lim.ok) setLimits({ ...DEFAULT_LIMITS, ...lim.data });
         const st = await apiJson('/status');
@@ -1844,12 +1842,9 @@ export default function App() {
       )}
 
       {!engineReady && !backendError && (
-        <div data-tauri-drag-region className="fixed inset-0 z-[120] flex flex-col items-center justify-center gap-5 bg-gray-50 dark:bg-gray-950" role="status" aria-live="polite">
-          <Logo className="w-20 h-20 drop-shadow-xl logo-breathe" />
-          <div className="text-center">
-            <p className="text-lg font-semibold text-gray-900 dark:text-white tracking-tight">DocuMind</p>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">{launchText}</p>
-          </div>
+        <div data-tauri-drag-region className="fixed inset-0 z-[120] flex flex-col items-center justify-center gap-5 bg-gray-50 dark:bg-gray-950" role="status" aria-label="Starting DocuMind">
+          <Logo className="w-20 h-20 drop-shadow-xl" />
+          <p className="text-lg font-semibold text-gray-900 dark:text-white tracking-tight">DocuMind</p>
         </div>
       )}
 
