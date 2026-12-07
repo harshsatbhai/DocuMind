@@ -1997,7 +1997,7 @@ export default function App() {
                 <div className="rounded-xl border border-gray-200 dark:border-gray-700 divide-y divide-gray-200 dark:divide-gray-700">
                   <SettingsRow title="Delete all my data" text="Removes every document, chat and setting DocuMind stored on this computer.">
                     {!confirmDeleteAll && (
-                      <button type="button" onClick={() => setConfirmDeleteAll(true)} className={ROW_BTN_DANGER}>Delete…</button>
+                      <button type="button" onClick={() => setConfirmDeleteAll(true)} className={ROW_BTN_DANGER}>Delete</button>
                     )}
                   </SettingsRow>
                   {confirmDeleteAll && (
@@ -2018,7 +2018,7 @@ export default function App() {
                   )}
                   {isDesktop && (
                     <SettingsRow title="Uninstall DocuMind" text="Removes the app and its data. You choose which models to keep.">
-                      <button type="button" onClick={() => setShowUninstall(true)} className={ROW_BTN_DANGER}>Uninstall…</button>
+                      <button type="button" onClick={() => setShowUninstall(true)} className={ROW_BTN_DANGER}>Uninstall</button>
                     </SettingsRow>
                   )}
                 </div>
