@@ -67,6 +67,98 @@ async fn stop_backend(state: tauri::State<'_, Backend>) -> Result<(), String> {
     Ok(())
 }
 
+/// Settings > Uninstall DocuMind, last step (the engine has already removed the chosen models and
+/// DocuMind's data). Stops the engine, deletes DocuMind's folders and removes the app:
+/// Mac: moves DocuMind.app to the Trash. Windows: runs DocuMind's uninstaller silently.
+/// Linux: deletes the AppImage; a .deb or .rpm install needs a password, so it returns the command.
+/// Returns "removed" (the app then quits) or "manual:<command>".
+#[tauri::command]
+async fn uninstall_app(app: tauri::AppHandle, state: tauri::State<'_, Backend>) -> Result<String, String> {
+    let child = state.child.lock().unwrap().take();
+    if let Some(child) = child {
+        let _ = child.kill();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    let paths = app.path();
+    let mut folders: Vec<std::path::PathBuf> = [paths.app_data_dir(), paths.app_local_data_dir(), paths.app_cache_dir(),
+                                                 paths.app_config_dir(), paths.app_log_dir()]
+        .into_iter().filter_map(|p| p.ok()).collect();
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        let id = &app.config().identifier;
+        let home = std::path::PathBuf::from(home);
+        folders.push(home.join("Library/WebKit").join(id));
+        folders.push(home.join("Library/Saved Application State").join(format!("{id}.savedState")));
+    }
+    folders.sort();
+    folders.dedup();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let quit_soon = |app: tauri::AppHandle, ms: u64| {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            app.exit(0);
+        });
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        for f in &folders { let _ = std::fs::remove_dir_all(f); }
+        let bundle = exe.ancestors().find(|p| p.extension().map_or(false, |e| e == "app")).map(|p| p.to_path_buf());
+        if let Some(bundle) = bundle {
+            trash::delete(&bundle).map_err(|e| format!("Couldn't move DocuMind to the Trash: {e}"))?;
+        }
+        quit_soon(app, 2500);
+        return Ok("removed".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_NO_WINDOW: u32 = 0x00000008 | 0x08000000;
+        // The window's own browser data is in use until DocuMind closes, so a small helper waits
+        // a few seconds, then deletes the folders and runs the uninstaller.
+        let mut script = String::from("ping -n 5 127.0.0.1 >nul");
+        for f in &folders { script.push_str(&format!(" & rmdir /s /q \"{}\"", f.display())); }
+        let uninstaller = exe.parent().map(|d| d.join("uninstall.exe"));
+        let manual = match &uninstaller {
+            Some(u) if u.exists() => { script.push_str(&format!(" & \"{}\" /S", u.display())); None }
+            _ => Some("manual:Open Settings, then Apps, then Installed apps, find DocuMind and choose Uninstall."),
+        };
+        // raw_arg: cmd.exe needs the quotes exactly as written (Rust's own quoting would break them)
+        std::process::Command::new("cmd").arg("/C").raw_arg(format!("\"{script}\""))
+            .creation_flags(DETACHED_NO_WINDOW).spawn().map_err(|e| e.to_string())?;
+        if let Some(m) = manual {
+            let _ = std::process::Command::new("cmd").args(["/C", "start", "ms-settings:appsfeatures"])
+                .creation_flags(DETACHED_NO_WINDOW).spawn();
+            quit_soon(app, 8000);   // DocuMind must be closed for Windows to uninstall it
+            return Ok(m.into());
+        }
+        quit_soon(app, 2500);
+        return Ok("removed".into());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for f in &folders { let _ = std::fs::remove_dir_all(f); }
+        if let Ok(appimage) = std::env::var("APPIMAGE") {
+            std::fs::remove_file(&appimage).map_err(|e| format!("Couldn't delete {appimage}: {e}"))?;
+            quit_soon(app, 2500);
+            return Ok("removed".into());
+        }
+        let cmd = if std::path::Path::new("/usr/bin/dpkg").exists() { "sudo apt remove docu-mind" } else { "sudo dnf remove docu-mind" };
+        let _ = exe;
+        return Ok(format!("manual:{cmd}"));
+    }
+
+    #[allow(unreachable_code)]
+    Ok("removed".into())
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 #[tauri::command]
 async fn backend_info(state: tauri::State<'_, Backend>) -> Result<Value, String> {
     for _ in 0..900 {
@@ -144,7 +236,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Backend::default())
-        .invoke_handler(tauri::generate_handler![backend_info, open_link, stop_backend])
+        .invoke_handler(tauri::generate_handler![backend_info, open_link, stop_backend, uninstall_app, quit_app])
         .setup(|app| {
             if let Err(err) = start_backend(app) {
                 *app.state::<Backend>().error.lock().unwrap() =

@@ -324,6 +324,62 @@ async def ollama_unload(body: LoadIn):
         raise HTTPException(status_code=503, detail="Can't reach Ollama. Is it running?")
     return {"unloaded": True}
 
+# ---- Uninstalling DocuMind: only models DocuMind downloaded (not on the computer before) are offered
+class UninstallIn(BaseModel):
+    remove_models: List[str] = []
+
+@app.get("/uninstall/models")
+async def uninstall_models():
+    """Models DocuMind downloaded that are still on the computer, grouped as LLM, Vision, Embedding."""
+    _desktop_only()
+    ours = [i["id"] for i in models_list.downloaded_by_documind()]
+    url = _ollama_url()
+    running = bool(await run_in_threadpool(ollama_setup.version, url))
+    if not running:
+        return {"running": False, "installed": bool(ollama_setup.find_ollama()), "models": [], "count": len(ours)}
+    sizes = await run_in_threadpool(ollama_setup.installed_sizes, url)
+    out = []
+    for model in ours:
+        size = next((v for k, v in sizes.items() if ollama_setup.same_model(k, model)), None)
+        if size is None:
+            continue                       # already removed by the user
+        entry = models_list.find(model)
+        if entry:
+            category = entry["category"]
+        else:
+            role = ollama_setup.role_of(model)
+            category = "embedding" if role.startswith("Embedding") else ("vision" if role == "Vision model" else "llm")
+        out.append({"id": model, "category": category, "size": size,
+                    "label": (entry or {}).get("label") or model, models_list.DOWNLOADED_BY_DOCUMIND: True})
+    return {"running": True, "installed": True, "models": out, "count": len(out)}
+
+@app.post("/uninstall")
+async def uninstall(body: UninstallIn):
+    """Remove the chosen models (only ones DocuMind downloaded), then all of DocuMind's data.
+    The desktop app removes itself afterwards."""
+    _desktop_only()
+    if jobs.any_running():
+        raise HTTPException(status_code=409, detail="Files are still being indexed. Wait for them to finish, then try again.")
+    ours = {i["id"] for i in models_list.downloaded_by_documind()}
+    chosen = [m for m in body.remove_models if m in ours]   # never anything the user had before
+    removed, problems = [], []
+    url = _ollama_url()
+    for model in chosen:
+        try:
+            await run_in_threadpool(ollama_setup.delete_model, url, model)
+            removed.append(model)
+        except (RuntimeError, httpx.HTTPError) as e:
+            problems.append(str(e) if isinstance(e, RuntimeError) else f"Couldn't reach Ollama to remove {model}.")
+    ollama_setup.cancel_download()
+    await run_in_threadpool(storage.delete_all)
+    await run_in_threadpool(appdata.delete_settings)
+    for name in ("downloaded_models.json", "downloaded_models.tmp"):
+        try:
+            (appdata.data_dir() / name).unlink()
+        except FileNotFoundError:
+            pass
+    return {"removed": removed, "problems": problems}
+
 @app.post("/ollama/pull/cancel")
 def ollama_pull_cancel():
     _desktop_only()

@@ -134,8 +134,10 @@ def free_gb() -> float:
 class Download:
     """One download session for a list of models, one after another, run in a background thread."""
 
-    def __init__(self, url: str, models: list):
+    def __init__(self, url: str, models: list, already_installed=()):
         self.url = url.rstrip("/")
+        # models already on the computer before this download: never recorded as DocuMind's
+        self.already = {_base(m) for m in already_installed}
         self.items = [{"model": m, "role": role_of(m), "status": "waiting",
                        "total": int(_gb(m) * 1e9), "completed": 0, "error": None}
                       for m in models]
@@ -210,6 +212,8 @@ class Download:
                         if msg.get("status") == "success":
                             with self.lock:
                                 item["status"], item["completed"] = "done", item["total"]
+                            if _base(item["model"]) not in self.already:
+                                models_list.record_download(_base(item["model"]))
                             return
                 raise httpx.ReadError("The download stopped before it finished.")
             except _PullError as e:
@@ -293,12 +297,17 @@ def start_download(url: str, models: list) -> dict:
             return _current.snapshot()
         if not version(url):
             raise RuntimeError("Ollama isn't running. Start Ollama first.")
-        need = sum(_gb(m) for m in models)
+        try:
+            before = installed(url)
+        except (httpx.HTTPError, ValueError):
+            raise RuntimeError("Can't reach Ollama. Is it running?")
+        # only models not on the computer yet need space
+        need = sum(_gb(m) for m in models if not any(same_model(m, b) for b in before))
         free = free_gb()
         if free < need + SPARE_GB:
             raise RuntimeError(f"Not enough free disk space: the models need about {need:.0f} GB "
                                f"and {free:.1f} GB is free. Free up some space and try again.")
-        _current = Download(url, models)
+        _current = Download(url, models, before)
         _current.thread.start()
         return _current.snapshot()
 
@@ -375,3 +384,24 @@ def unload(url: str, model: str) -> None:
     r = httpx.post(f"{base}/api/generate", json={"model": model, "keep_alive": 0}, timeout=30)
     if r.status_code >= 400:   # embedding models don't generate text: unload through /api/embed
         httpx.post(f"{base}/api/embed", json={"model": model, "input": [], "keep_alive": 0}, timeout=30)
+
+
+def installed_sizes(url: str) -> dict:
+    """{model name: size in bytes} for every downloaded model."""
+    r = httpx.get(f"{url.rstrip('/')}/api/tags", timeout=5)
+    r.raise_for_status()
+    return {_base(m.get("name") or m.get("model")): int(m.get("size") or 0) for m in r.json().get("models", [])}
+
+
+def delete_model(url: str, model: str) -> None:
+    """Remove a model's files from Ollama (unloading it first)."""
+    base = url.rstrip("/")
+    try:
+        unload(url, model)
+    except httpx.HTTPError:
+        pass
+    r = httpx.request("DELETE", f"{base}/api/delete", json={"model": model}, timeout=60)
+    if r.status_code == 404:
+        return                      # already gone
+    if r.status_code >= 400:
+        raise RuntimeError(f"Ollama couldn't remove {model}: {r.text[:200]}")

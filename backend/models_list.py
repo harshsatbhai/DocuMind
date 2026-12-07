@@ -9,6 +9,10 @@ Each entry carries a "source" flag:
     SOURCE_LISTED  ("documind_listed")  models DocuMind offers out of the box (listed below)
     SOURCE_ADDED   ("user_added")       models the user already had in Ollama and added to DocuMind
 
+Separately, downloaded_models.json records every model DocuMind itself downloaded that was NOT on the
+computer before ("downloaded_by_documind"). Only those are offered for removal when DocuMind is
+uninstalled, so models the user had before DocuMind are never touched, even ones in the list above.
+
 The user's additions are saved in models.json in DocuMind's data folder, so "Delete all my data"
 removes them. Removing an added model only takes it off DocuMind's list; Ollama keeps the files.
 """
@@ -146,3 +150,42 @@ def prefixes(model_id: str):
     if not m:
         return "", ""
     return m.get("query_prefix", ""), m.get("passage_prefix", "")
+
+
+# ---------------------------------------------------------------- models DocuMind downloaded
+
+DOWNLOADED_BY_DOCUMIND = "downloaded_by_documind"
+
+
+def _downloads_path():
+    return appdata.data_dir() / "downloaded_models.json"
+
+
+def downloaded_by_documind() -> list:
+    """Models DocuMind downloaded that weren't on the computer before: [{"id", "downloaded_at"}]."""
+    try:
+        items = json.loads(_downloads_path().read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+    return [i for i in items if isinstance(i, dict) and i.get("id")]
+
+
+def record_download(model_id: str) -> None:
+    import time
+    with _lock:
+        items = downloaded_by_documind()
+        if any(i["id"] == model_id for i in items):
+            return
+        items.append({"id": model_id, DOWNLOADED_BY_DOCUMIND: True,
+                      "downloaded_at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+        path = _downloads_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, indent=2))
+        os.replace(tmp, path)
+
+
+def forget_downloads(model_ids) -> None:
+    with _lock:
+        items = [i for i in downloaded_by_documind() if i["id"] not in set(model_ids)]
+        path = _downloads_path()
+        path.write_text(json.dumps(items, indent=2))

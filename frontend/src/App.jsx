@@ -827,6 +827,156 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onSetUp }) {
   );
 }
 
+// Settings > Uninstall DocuMind. Only models DocuMind itself downloaded (that weren't on the computer
+// before) are listed, so models the user already had are never removed.
+function UninstallFlow({ onClose }) {
+  const [phase, setPhase] = useState('loading');      // loading | choose | confirm | working | done | failed
+  const [info, setInfo] = useState(null);              // {running, installed, models: [{id, category, size, label}]}
+  const [keep, setKeep] = useState(new Set());         // models NOT to remove (everything is selected at first)
+  const [result, setResult] = useState(null);          // {removed, problems, outcome}
+  const [problem, setProblem] = useState('');
+  const [startingOllama, setStartingOllama] = useState(false);
+
+  const load = async () => {
+    const { ok, data } = await apiJson('/uninstall/models').catch(() => ({ ok: false, data: {} }));
+    if (!ok) { setProblem(data.detail || "Couldn't check DocuMind's models."); setPhase('failed'); return; }
+    setInfo(data); setKeep(new Set()); setPhase('choose');
+  };
+  useEffect(() => { load(); }, []);
+
+  const models = info?.models || [];
+  const selected = models.filter(m => !keep.has(m.id));
+  const toggle = (id) => setKeep(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const startOllama = async () => {
+    setStartingOllama(true);
+    await apiJson('/ollama/start', { method: 'POST' }).catch(() => null);
+    setStartingOllama(false); load();
+  };
+  const run = async () => {
+    setPhase('working'); setProblem('');
+    const { ok, data } = await apiJson('/uninstall', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ remove_models: selected.map(m => m.id) }) }).catch(() => ({ ok: false, data: {} }));
+    if (!ok) { setProblem(data.detail || "DocuMind couldn't be uninstalled."); setPhase('failed'); return; }
+    let outcome = 'removed';
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      outcome = await invoke('uninstall_app');
+    } catch (err) {
+      setProblem(`Your models and data were removed, but DocuMind couldn't remove itself: ${err}`); setPhase('failed'); return;
+    }
+    setResult({ ...data, outcome }); setPhase('done');
+  };
+  const quit = async () => { try { const { invoke } = await import('@tauri-apps/api/core'); await invoke('quit_app'); } catch { /* not in the app */ } };
+
+  const groups = [['llm', 'LLM'], ['vision', 'Vision model'], ['embedding', 'Embedding model']]
+    .map(([cat, name]) => [name, models.filter(m => m.category === cat)]).filter(([, list]) => list.length);
+  const totalGB = selected.reduce((sum, m) => sum + (m.size || 0), 0);
+  const primary = "px-4 py-2 text-sm font-medium rounded-xl bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2";
+  const danger = "px-4 py-2 text-sm font-medium rounded-xl bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2";
+  const secondary = "px-4 py-2 text-sm font-medium rounded-xl border border-gray-200 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none";
+  const box = "w-full rounded-2xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-2xl p-6";
+
+  return (
+    <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/40">
+      {(phase === 'loading' || phase === 'choose') && (
+        <div className={`${box} max-w-md`} role="dialog" aria-modal="true" aria-labelledby="uninstall-title" aria-describedby="uninstall-subtitle">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 id="uninstall-title" className="text-lg font-semibold text-gray-900 dark:text-white">Uninstallation</h3>
+              <p id="uninstall-subtitle" className="mt-1 text-sm text-gray-500 dark:text-gray-400">Selected models will be uninstalled</p>
+            </div>
+            <button type="button" onClick={onClose} aria-label="Close" className="p-1 rounded-lg text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 focus:outline-none"><X className="w-5 h-5" /></button>
+          </div>
+          {phase === 'loading' ? <p className="mt-5 text-sm text-gray-500">Checking DocuMind's models…</p> : (
+            <>
+              <div className="mt-5 max-h-72 overflow-y-auto space-y-4">
+                {!info.running ? (
+                  <div className="text-sm text-gray-600 dark:text-gray-300">
+                    <p>Ollama isn't running, so DocuMind can't check which of its models are still on this computer.</p>
+                    {info.installed && <button type="button" className={`${secondary} mt-3`} disabled={startingOllama} onClick={startOllama}>{startingOllama ? 'Starting Ollama…' : 'Start Ollama'}</button>}
+                    <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">You can also uninstall without removing any models.</p>
+                  </div>
+                ) : models.length === 0 ? (
+                  <p className="text-sm text-gray-600 dark:text-gray-300">DocuMind hasn't downloaded any models, so there are none to uninstall.</p>
+                ) : groups.map(([name, list]) => (
+                  <fieldset key={name}>
+                    <legend className="text-xs font-medium text-gray-500 dark:text-gray-400 mb-2">{name}</legend>
+                    <div className="space-y-2">
+                      {list.map(m => (
+                        <label key={m.id} className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 cursor-pointer text-sm ${keep.has(m.id) ? 'border-gray-200 dark:border-gray-700' : 'border-red-200 dark:border-red-900 bg-red-50/60 dark:bg-red-900/10'}`}>
+                          <span className="flex items-center gap-3 min-w-0">
+                            <input type="checkbox" checked={!keep.has(m.id)} onChange={() => toggle(m.id)} />
+                            <span className="truncate text-gray-900 dark:text-gray-100">{m.label !== m.id ? `${m.label} ` : ''}<span className="text-gray-500 dark:text-gray-400">{m.id}</span></span>
+                          </span>
+                          <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400 tabular-nums">{formatBytes(m.size)}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                ))}
+              </div>
+              {info.running && <p className="mt-4 text-xs text-gray-500 dark:text-gray-400">Only models DocuMind downloaded are listed. Models you had before DocuMind stay on your computer.</p>}
+              <div className="mt-5 flex justify-end gap-2">
+                <button type="button" className={secondary} onClick={() => { setKeep(new Set(models.map(m => m.id))); setPhase('confirm'); }}>Keep all</button>
+                <button type="button" className={danger} onClick={() => setPhase('confirm')}>Uninstall</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {phase === 'confirm' && (
+        <div className={`${box} max-w-sm`} role="alertdialog" aria-modal="true" aria-labelledby="uninstall-confirm-title" aria-describedby="uninstall-confirm-text">
+          <h3 id="uninstall-confirm-title" className="text-lg font-semibold text-gray-900 dark:text-white">Are you sure you want to uninstall DocuMind?</h3>
+          <div id="uninstall-confirm-text" className="mt-3 space-y-1.5 text-sm text-gray-600 dark:text-gray-300">
+            <p>{selected.length ? `${selected.length} model${selected.length === 1 ? '' : 's'} will be uninstalled (${formatBytes(totalGB)}).` : 'All models are kept.'}</p>
+            <p>Your documents, chats and settings in DocuMind will be deleted.</p>
+          </div>
+          <div className="mt-6 flex justify-end gap-2">
+            <button type="button" className={secondary} onClick={onClose} autoFocus>Cancel</button>
+            <button type="button" className={danger} onClick={run}>Yes, uninstall</button>
+          </div>
+        </div>
+      )}
+
+      {phase === 'working' && (
+        <div className={`${box} max-w-sm`} role="dialog" aria-modal="true" aria-live="polite">
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Uninstalling DocuMind…</h3>
+          <p className="mt-3 text-sm text-gray-600 dark:text-gray-300">{selected.length ? 'Removing models, then your data and the app.' : 'Removing your data and the app.'}</p>
+          <div className="mt-4 h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden"><div className="h-full w-1/3 rounded-full bg-blue-600 animate-pulse" /></div>
+        </div>
+      )}
+
+      {phase === 'done' && result && (
+        <div className={`${box} max-w-sm`} role="dialog" aria-modal="true" aria-live="polite">
+          {result.outcome === 'removed' ? (
+            <>
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">DocuMind has been uninstalled.</h3>
+              <p className="mt-3 text-sm text-gray-600 dark:text-gray-300">It closes in a moment. Thank you for using DocuMind.</p>
+            </>
+          ) : (
+            <>
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">One last step</h3>
+              <p className="mt-3 text-sm text-gray-600 dark:text-gray-300">Your models and data are removed. To remove the app itself:</p>
+              {result.outcome.startsWith('manual:sudo') ? <CopyCommand text={result.outcome.slice(7)} /> : <p className="mt-2 text-sm text-gray-700 dark:text-gray-200">{result.outcome.slice(7)}</p>}
+              <div className="mt-6 flex justify-end"><button type="button" className={primary} onClick={quit}>Close DocuMind</button></div>
+            </>
+          )}
+          {result.problems?.length > 0 && <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">{result.problems.join(' ')}</p>}
+        </div>
+      )}
+
+      {phase === 'failed' && (
+        <div className={`${box} max-w-sm`} role="alertdialog" aria-modal="true">
+          <h3 className="text-lg font-semibold text-gray-900 dark:text-white">DocuMind wasn't uninstalled</h3>
+          <p className="mt-3 text-sm text-red-700 dark:text-red-400">{problem}</p>
+          <div className="mt-6 flex justify-end"><button type="button" className={secondary} onClick={onClose}>Close</button></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OllamaSettings({ form, setForm, onSaved }) {
   const [catalog, setCatalog] = useState(null);          // {running, models, other_installed, loaded}
   const [busyModel, setBusyModel] = useState('');
@@ -1173,6 +1323,7 @@ export default function App() {
   const [update, setUpdate] = useState(null);           // a newer version, from the update check
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [showUninstall, setShowUninstall] = useState(false);
 
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -1634,6 +1785,7 @@ export default function App() {
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
 
       {update && engineReady && !backendError && <UpdatePrompt update={update} onLater={() => setUpdate(null)} />}
+      {showUninstall && <UninstallFlow onClose={() => setShowUninstall(false)} />}
 
       {deleteConfirmId && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4">
@@ -1810,12 +1962,20 @@ export default function App() {
               )}
               {!confirmDeleteAll ? (
                 <div className="flex items-center justify-between gap-3">
-                  <button
-                    onClick={() => setConfirmDeleteAll(true)}
-                    className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline focus:outline-none"
-                  >
-                    Delete all my data
-                  </button>
+                  <div className="flex items-center gap-4">
+                    <button
+                      onClick={() => setConfirmDeleteAll(true)}
+                      className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline focus:outline-none"
+                    >
+                      Delete all my data
+                    </button>
+                    {isDesktop && (
+                      <button type="button" onClick={() => setShowUninstall(true)}
+                              className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline focus:outline-none">
+                        Uninstall DocuMind
+                      </button>
+                    )}
+                  </div>
                   <div className="flex items-center gap-4">
                     <button type="button" onClick={() => openLink(FEEDBACK_URL)}
                             className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
