@@ -118,3 +118,20 @@ html.dark .chat-answer :not(pre) > code {
 @media (prefers-reduced-motion: reduce) {
   .update-pop { animation: none; }
 }
+
+/* Launch screen to home screen: the logo lifts and fades while the background dissolves, and the
+   home screen eases up into place underneath, as one motion (about half a second). */
+.launch-screen { transition: opacity 520ms cubic-bezier(0.4, 0, 0.2, 1); }
+.launch-screen.is-leaving { opacity: 0; pointer-events: none; }
+.launch-mark { transition: transform 560ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 360ms ease-out; }
+.launch-screen.is-leaving .launch-mark { transform: translateY(-12px) scale(0.94); opacity: 0; }
+@keyframes home-in {
+  from { opacity: 0.4; transform: translateY(10px) scale(0.995); }
+  to { opacity: 1; transform: none; }
+}
+[data-entering] { animation: home-in 620ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms both; }
+@media (prefers-reduced-motion: reduce) {
+  .launch-screen { transition: opacity 200ms linear; }
+  .launch-mark, .launch-screen.is-leaving .launch-mark { transition: none; transform: none; opacity: 1; }
+  [data-entering] { animation: none; }
+}

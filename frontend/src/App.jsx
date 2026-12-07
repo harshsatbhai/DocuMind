@@ -1323,6 +1323,13 @@ export default function App() {
   const [appVersion, setAppVersion] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [showUninstall, setShowUninstall] = useState(false);
+  // Launch screen: shown, then "leaving" (fades out while the home screen eases in), then gone.
+  const [launchGone, setLaunchGone] = useState(false);
+  useEffect(() => {
+    if (!engineReady) return undefined;
+    const t = setTimeout(() => setLaunchGone(true), 650);
+    return () => clearTimeout(t);
+  }, [engineReady]);
 
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -1841,10 +1848,13 @@ export default function App() {
         </div>
       )}
 
-      {!engineReady && !backendError && (
-        <div data-tauri-drag-region className="fixed inset-0 z-[120] flex flex-col items-center justify-center gap-5 bg-gray-50 dark:bg-gray-950" role="status" aria-label="Starting DocuMind">
-          <Logo className="w-20 h-20 drop-shadow-xl" />
-          <p className="text-lg font-semibold text-gray-900 dark:text-white tracking-tight">DocuMind</p>
+      {!launchGone && !backendError && (
+        <div data-tauri-drag-region role="status" aria-label="Starting DocuMind" aria-hidden={engineReady || undefined}
+             className={`launch-screen fixed inset-0 z-[120] flex items-center justify-center bg-gray-50 dark:bg-gray-950 ${engineReady ? 'is-leaving' : ''}`}>
+          <div className="launch-mark flex flex-col items-center gap-5">
+            <Logo className="w-20 h-20 drop-shadow-xl" />
+            <p className="text-lg font-semibold text-gray-900 dark:text-white tracking-tight">DocuMind</p>
+          </div>
         </div>
       )}
 
@@ -2043,7 +2053,7 @@ export default function App() {
         </div>
       )}
 
-      <header
+      <header data-entering={engineReady && !launchGone ? '' : undefined}
         data-tauri-drag-region
         className={`${isDesktop && isMacOS ? 'h-12' : 'h-10'} flex items-center justify-between bg-gray-50 dark:bg-gray-950 shrink-0 transition-colors duration-200 z-10 relative select-none ${
           isDesktop && isMacOS ? 'pl-20 pr-3' : drawsOwnWindowControls ? 'pl-4 pr-1' : 'px-4'
@@ -2082,7 +2092,7 @@ export default function App() {
         </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 overflow-hidden" data-entering={engineReady && !launchGone ? '' : undefined}>
         
         <aside className="w-80 bg-gray-50 dark:bg-gray-950 flex flex-col px-6 pb-6 pt-2 shrink-0 transition-colors duration-200 relative z-20 outline-none">
 
