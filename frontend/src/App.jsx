@@ -827,6 +827,21 @@ function AddModelsWizard({ others, running, onRefresh, onClose, onSetUp }) {
   );
 }
 
+// One line in the bottom part of Settings: label and short note on the left, actions on the right.
+const ROW_BTN = 'inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-gray-700 dark:text-gray-200 rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 whitespace-nowrap';
+const ROW_BTN_DANGER = 'inline-flex items-center px-3 py-1.5 text-sm font-medium text-red-600 dark:text-red-400 rounded-lg border border-red-200 dark:border-red-800 hover:bg-red-50 dark:hover:bg-red-900/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 whitespace-nowrap';
+function SettingsRow({ title, text, children }) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-gray-900 dark:text-gray-100">{title}</p>
+        {text && <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{text}</p>}
+      </div>
+      <div className="flex items-center gap-2 shrink-0">{children}</div>
+    </div>
+  );
+}
+
 // Settings > Uninstall DocuMind. Only models DocuMind itself downloaded (that weren't on the computer
 // before) are listed, so models the user already had are never removed.
 function UninstallFlow({ onClose }) {
@@ -1888,7 +1903,7 @@ export default function App() {
           <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-3xl w-full shadow-2xl border border-gray-200 dark:border-gray-700 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center gap-3 mb-4 text-blue-600 dark:text-blue-400">
               <Settings className="w-6 h-6" />
-              <h3 className="text-lg font-semibold">AI settings</h3>
+              <h3 className="text-lg font-semibold">Settings</h3>
             </div>
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
               {settingsForm.provider === 'nvidia'
@@ -1954,60 +1969,60 @@ export default function App() {
               </div>
             </div>
 
-            <div className="mt-6 pt-4 border-t border-gray-200 dark:border-gray-700">
-              {isDesktop && (
-                <div className="flex items-center justify-between gap-3 mb-3 text-sm">
-                  <span className="text-gray-500 dark:text-gray-400">DocuMind {appVersion}</span>
-                  <button type="button" onClick={checkUpdatesNow} disabled={checkingUpdate}
-                          className="inline-flex items-center gap-1.5 font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-60 focus:outline-none">
-                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
-                    {checkingUpdate ? 'Checking…' : 'Check for updates'}
-                  </button>
-                </div>
-              )}
-              {!confirmDeleteAll ? (
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-4">
-                    <button
-                      onClick={() => setConfirmDeleteAll(true)}
-                      className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline focus:outline-none"
-                    >
-                      Delete all my data
-                    </button>
-                    {isDesktop && (
-                      <button type="button" onClick={() => setShowUninstall(true)}
-                              className="text-sm font-medium text-red-600 dark:text-red-400 hover:underline focus:outline-none">
-                        Uninstall DocuMind
+            <div className="mt-8 space-y-5">
+              <section>
+                <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-2">About</h4>
+                <div className="rounded-xl border border-gray-200 dark:border-gray-700 divide-y divide-gray-200 dark:divide-gray-700">
+                  {isDesktop && (
+                    <SettingsRow title={`DocuMind ${appVersion}`} text="Updates install inside the app.">
+                      <button type="button" onClick={checkUpdatesNow} disabled={checkingUpdate} className={ROW_BTN}>
+                        <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                        {checkingUpdate ? 'Checking…' : 'Check for updates'}
                       </button>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-4">
-                    <button type="button" onClick={() => openLink(FEEDBACK_URL)}
-                            className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
+                    </SettingsRow>
+                  )}
+                  <SettingsRow title="Help improve DocuMind" text="Share an idea, or tell us what went wrong.">
+                    <button type="button" onClick={() => openLink(FEEDBACK_URL)} className={ROW_BTN}>
                       Send feedback <ExternalLink className="w-3.5 h-3.5" />
                     </button>
-                    <button type="button" onClick={() => reportProblem({ title: '' })}
-                            className="inline-flex items-center gap-1 text-sm font-medium text-gray-600 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 focus:outline-none">
+                    <button type="button" onClick={() => reportProblem({ title: '' })} className={ROW_BTN}>
                       Report a problem <ExternalLink className="w-3.5 h-3.5" />
                     </button>
-                  </div>
+                  </SettingsRow>
                 </div>
-              ) : (
-                <div className="rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-3" role="alert">
-                  <p className="text-sm text-red-800 dark:text-red-300 mb-3">
-                    This permanently deletes every document, chat and setting DocuMind has stored on this computer,
-                    including your NVIDIA API key. Your original files elsewhere on your computer are not touched.
-                  </p>
-                  <div className="flex justify-end gap-3">
-                    <button onClick={() => setConfirmDeleteAll(false)} className="px-3 py-1.5 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600 focus:outline-none">
-                      Cancel
-                    </button>
-                    <button onClick={deleteAllData} disabled={settingsBusy} className="px-3 py-1.5 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 focus:outline-none">
-                      Delete everything
-                    </button>
-                  </div>
+              </section>
+
+              <section>
+                <h4 className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-2">Your data</h4>
+                <div className="rounded-xl border border-gray-200 dark:border-gray-700 divide-y divide-gray-200 dark:divide-gray-700">
+                  <SettingsRow title="Delete all my data" text="Removes every document, chat and setting DocuMind stored on this computer.">
+                    {!confirmDeleteAll && (
+                      <button type="button" onClick={() => setConfirmDeleteAll(true)} className={ROW_BTN_DANGER}>Delete…</button>
+                    )}
+                  </SettingsRow>
+                  {confirmDeleteAll && (
+                    <div className="px-4 py-3 bg-red-50 dark:bg-red-900/20" role="alert">
+                      <p className="text-sm text-red-800 dark:text-red-300 mb-3">
+                        This permanently deletes every document, chat and setting DocuMind has stored on this computer,
+                        including your NVIDIA API key. Your original files elsewhere on your computer are not touched.
+                      </p>
+                      <div className="flex justify-end gap-3">
+                        <button onClick={() => setConfirmDeleteAll(false)} className="px-3 py-1.5 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 rounded-lg border border-gray-200 dark:border-gray-600 focus:outline-none">
+                          Cancel
+                        </button>
+                        <button onClick={deleteAllData} disabled={settingsBusy} className="px-3 py-1.5 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 focus:outline-none">
+                          Delete everything
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {isDesktop && (
+                    <SettingsRow title="Uninstall DocuMind" text="Removes the app and its data. You choose which models to keep.">
+                      <button type="button" onClick={() => setShowUninstall(true)} className={ROW_BTN_DANGER}>Uninstall…</button>
+                    </SettingsRow>
+                  )}
                 </div>
-              )}
+              </section>
             </div>
           </div>
         </div>
