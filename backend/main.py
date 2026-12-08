@@ -642,42 +642,66 @@ def delete_chat_route(session_id: str, chat_id: str):
 
 SUGGEST_PROMPT = """Write exactly 3 short questions a person would ask about the document excerpt below.
 Rules:
-1. Each question has at most 7 words and ends with a question mark.
-2. Ask about the document's real content (names, numbers, topics), not about the file itself.
-3. Write them in the document's language.
+1. Write every question in English, even if the document is in another language.
+2. Each question has at most 7 words and ends with a question mark.
+3. Ask about the document's real content (names, numbers, topics), not about the file itself.
 4. Reply with the 3 questions only, one per line, with no numbering and nothing else."""
+
+# Used when the AI can't be reached or its questions aren't usable.
+GENERIC_QUESTIONS = ["What is this document about?", "What are the key points?", "What should I check first?"]
+
+# Every English question has at least one of these words; questions in other languages
+# (like "¿Cuántos proveedores diferentes hay?") are thrown out.
+_ENGLISH_WORDS = {
+    "what", "how", "who", "whom", "whose", "which", "when", "where", "why", "is", "are", "was", "were",
+    "do", "does", "did", "can", "could", "should", "will", "would", "has", "have", "had", "the", "of",
+    "in", "for", "to", "and", "this", "these", "that", "many", "much", "list", "any", "there",
+}
+
+
+def _is_english(question: str) -> bool:
+    if any(ch in question for ch in "¿¡"):
+        return False
+    letters = [ch for ch in question if ch.isalpha()]
+    if not letters or sum(ch.isascii() for ch in letters) / len(letters) < 0.9:
+        return False
+    words = re.findall(r"[a-z']+", question.lower())
+    return any(w in _ENGLISH_WORDS for w in words)
 
 
 def _parse_questions(text: str) -> list[str]:
     out = []
     for line in re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).splitlines():
         q = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip('"').replace("**", "").strip()
-        if q.endswith("?") and 3 <= len(q) <= 80 and q not in out:
+        if q.endswith("?") and 3 <= len(q) <= 80 and _is_english(q) and q not in out:
             out.append(q)
     return out[:3]
 
 
 @app.post("/suggest")
 async def suggest_questions(session_id: str = Form(...), doc_id: str = Form(...)):
-    """Three short questions about one document, for the 'Try asking' row."""
+    """Three short English questions about one document, for the 'Try asking' row.
+    A document with (almost) no text gets none, and the row is hidden."""
     # Excerpts start with a "[Source: file | location]" line for answers; it is not content.
     chunks = [re.sub(r"^\[Source: [^\]]*\]\s*", "", c) for c in storage.first_chunks(session_id, doc_id)]
     excerpt = "\n\n".join(chunks)[:3000]
-    if not excerpt.strip():
-        raise HTTPException(status_code=404, detail="Document not found.")
-    try:
-        raw = await run_in_threadpool(ai.chat, SUGGEST_PROMPT, f"Document excerpt:\n{excerpt}")
-    except ai.AIError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Suggesting questions failed: {e}")
-    text = str(raw)
-    hider = getattr(raw, "redactor", None)
-    if hider and hider.count:
-        text = hider.restore(text, "masked", html_escape=False)
-    questions = _parse_questions(text)
+    if sum(ch.isalpha() for ch in excerpt) < 40:
+        return {"questions": []}
+    questions = []
+    for _ in range(2):    # one retry if the first reply had no usable English questions
+        try:
+            raw = await run_in_threadpool(ai.chat, SUGGEST_PROMPT, f"Document excerpt:\n{excerpt}")
+        except Exception:
+            break
+        text = str(raw)
+        hider = getattr(raw, "redactor", None)
+        if hider and hider.count:
+            text = hider.restore(text, "masked", html_escape=False)
+        questions = _parse_questions(text)
+        if len(questions) == 3:
+            break
     if len(questions) < 3:
-        raise HTTPException(status_code=502, detail="The AI didn't suggest usable questions.")
+        questions = (questions + [q for q in GENERIC_QUESTIONS if q not in questions])[:3]
     return {"questions": questions}
 
 

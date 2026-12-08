@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, ChevronLeft, ChevronRight, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
 import { checkForUpdate, installUpdate, restartApp, DOWNLOAD_PAGE } from './updater';
@@ -1345,45 +1345,88 @@ function AnswerText({ html, animate, follow }) {
 }
 
 // Chat tabs in the top bar. The close button shows on hover, at the tab's right end.
+// When tabs don't fit, an arrow at either end (over a fade) moves one tab at a time.
+const TAB_STEP = 172;   // tab width (168) + gap (4)
 function ChatTabs({ chats, activeId, onSelect, onClose }) {
   const listRef = useRef(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measure = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    setEdges({ left: el.scrollLeft > 2, right: el.scrollLeft < max - 2 });
+  };
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return undefined;
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [chats.length]);
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
   }, [activeId, chats.length]);
+  const slide = (dir) => {
+    const el = listRef.current;
+    if (!el) return;
+    const max = el.scrollWidth - el.clientWidth;
+    const target = Math.max(0, Math.min(max, (Math.round(el.scrollLeft / TAB_STEP) + dir) * TAB_STEP));
+    el.scrollTo({ left: target, behavior: 'smooth' });
+  };
+  const arrowBtn = 'w-7 h-7 flex items-center justify-center rounded-md text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-gray-950 hover:bg-gray-200 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
   return (
     <div data-tauri-drag-region className="flex-1 min-w-0 h-full flex items-center">
-      <div ref={listRef} role="tablist" aria-label="Chats" className="flex items-center gap-1 overflow-x-auto hide-scrollbar min-w-0">
-        {chats.map((c) => {
-          const active = c.id === activeId;
-          const title = c.title || 'New chat';
-          return (
-            <div key={c.id} className="group/tab relative shrink-0 tab-in">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSelect(c.id)}
-                title={title}
-                className={`h-8 w-[168px] pl-3 pr-7 rounded-lg text-[13px] text-left truncate transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                  active
-                    ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-medium ring-1 ring-gray-200 dark:ring-gray-800 shadow-sm'
-                    : 'text-gray-500 dark:text-gray-400 hover:bg-gray-200/70 dark:hover:bg-gray-800/70 hover:text-gray-800 dark:hover:text-gray-200'
-                }`}
-              >
-                {title}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); onClose(c.id); }}
-                aria-label={`Close ${title}`}
-                title="Close chat"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 transition-opacity focus:outline-none"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          );
-        })}
+      <div className="relative min-w-0 flex">
+        <div
+          ref={listRef}
+          onScroll={measure}
+          role="tablist"
+          aria-label="Chats"
+          className="flex items-center gap-1 overflow-x-auto hide-scrollbar min-w-0 px-1 py-1.5 scroll-px-10"
+        >
+          {chats.map((c) => {
+            const active = c.id === activeId;
+            const title = c.title || 'New chat';
+            return (
+              <div key={c.id} className="group/tab relative shrink-0 tab-in">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onSelect(c.id)}
+                  title={title}
+                  className={`h-8 w-[168px] pl-3 pr-7 rounded-[10px] border text-[13px] text-left truncate transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    active
+                      ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-medium border-gray-200 dark:border-gray-800 shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                      : 'border-transparent text-gray-500 dark:text-gray-400 hover:bg-gray-200/70 dark:hover:bg-gray-800/70 hover:text-gray-800 dark:hover:text-gray-200'
+                  }`}
+                >
+                  {title}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); onClose(c.id); }}
+                  aria-label={`Close ${title}`}
+                  title="Close chat"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 transition-opacity focus:outline-none"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <div className={`absolute inset-y-0 left-0 flex items-center pr-8 bg-gradient-to-r from-gray-50 from-40% to-transparent dark:from-gray-950 transition-opacity duration-200 ${edges.left ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+          <button type="button" onClick={() => slide(-1)} className={arrowBtn} aria-label="Earlier chats" title="Earlier chats" tabIndex={edges.left ? 0 : -1}>
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+        </div>
+        <div className={`absolute inset-y-0 right-0 flex items-center pl-8 bg-gradient-to-l from-gray-50 from-40% to-transparent dark:from-gray-950 transition-opacity duration-200 ${edges.right ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+          <button type="button" onClick={() => slide(1)} className={arrowBtn} aria-label="More chats" title="More chats" tabIndex={edges.right ? 0 : -1}>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
       </div>
       <div data-tauri-drag-region className="flex-1 h-full min-w-[24px]" />
     </div>
@@ -1935,7 +1978,7 @@ export default function App() {
     form.append('doc_id', doc.id);
     try {
       const { ok, data } = await apiJson('/suggest', { method: 'POST', body: form });
-      if (ok && req === suggestReq.current && Array.isArray(data.questions) && data.questions.length === 3) {
+      if (ok && req === suggestReq.current && Array.isArray(data.questions)) {
         setSuggest({ sessionId: sid, docId: doc.id, questions: data.questions });
       }
     } catch { /* keep the current questions */ }
@@ -2077,7 +2120,8 @@ export default function App() {
 
   // "+": open an empty chat (reuse one that is still empty).
   const startNewChat = () => {
-    const empty = chats.find(c => c.messages.length === 0 && !pendingChats.has(c.id));
+    // With one chat there are no tabs yet, so "+" always adds one. Otherwise reuse an empty chat.
+    const empty = chats.length > 1 && chats.find(c => c.messages.length === 0 && !pendingChats.has(c.id));
     if (empty) setActiveChatId(empty.id);
     else {
       const c = newChat();
@@ -2420,8 +2464,8 @@ export default function App() {
             While the sidebar is open this area is as wide as the sidebar, so the chat tabs start above the chat. */}
         <div
           data-tauri-drag-region
-          className={`flex items-center gap-1 h-full shrink-0 transition-[width] duration-300 ease-out ${isDesktop && isMacOS ? 'pl-[78px]' : 'pl-3'}`}
-          style={{ width: sidebarOpen ? 320 : (isDesktop && isMacOS ? 160 : 92) }}
+          className={`flex items-center gap-1 h-full shrink-0 transition-[width] duration-300 ease-out ${isDesktop && isMacOS ? 'pl-[92px]' : 'pl-3'}`}
+          style={{ width: sidebarOpen ? 320 : (isDesktop && isMacOS ? 172 : 92) }}
         >
           <button
             type="button"
@@ -2444,7 +2488,9 @@ export default function App() {
           </button>
         </div>
 
-        <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} />
+        {chats.length > 1
+          ? <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} />
+          : <div data-tauri-drag-region className="flex-1 h-full" />}
 
         <div data-tauri-drag-region className="flex items-center gap-2 shrink-0 pl-2">
 
@@ -2610,10 +2656,10 @@ export default function App() {
               onClick={toggleHowTo}
               aria-expanded={!howToHidden}
               aria-controls="how-to-use"
-              className="group/howto w-full flex items-center justify-between text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wider hover:text-gray-700 dark:hover:text-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
+              className="w-full flex items-center justify-between text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wider focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
             >
               HOW TO USE
-              <span className="flex items-center gap-1 font-medium tracking-normal text-[11px] text-gray-400 dark:text-gray-500 group-hover/howto:text-gray-600 dark:group-hover/howto:text-gray-300">
+              <span className="flex items-center gap-1 font-medium tracking-normal text-[11px] text-gray-400 dark:text-gray-500">
                 {howToHidden ? 'Show' : 'Hide'}
                 <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ${howToHidden ? 'rotate-180' : ''}`} />
               </span>
@@ -2653,7 +2699,7 @@ export default function App() {
               {selectedDocs.size > 0 ? (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 rounded-md text-xs font-medium border border-green-200 dark:border-green-800/50">
                   <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse"></div>
-                  Active Document(s): {selectedDocs.size}
+                  {selectedDocs.size === 1 ? 'Active document' : 'Active documents'}: {selectedDocs.size}
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-md text-xs font-medium border border-gray-200 dark:border-gray-700">
@@ -2689,7 +2735,7 @@ export default function App() {
           <div ref={chatScrollRef} onScroll={onChatScroll} className="flex-1 overflow-y-auto p-6 bg-gray-50/30 dark:bg-gray-900/50">
             {messages.length === 0 && !isTyping ? (
               <div key={activeChat.id} className="h-full flex flex-col items-center justify-center text-center px-6 pb-10 empty-in">
-                <Logo className="w-14 h-14 mb-6 drop-shadow-sm" />
+                <Logo className="w-[72px] h-[72px] mb-6 drop-shadow-sm" />
                 <h2 className="text-2xl font-semibold tracking-tight text-gray-800 dark:text-gray-100 max-w-md text-balance">
                   Get answers from your PDFs, spreadsheets, slides and photos
                 </h2>
@@ -2768,6 +2814,7 @@ export default function App() {
 
           <div className="p-4 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shrink-0">
             <div className="max-w-4xl mx-auto w-full">
+              {suggestedQuestions.length > 0 && (
               <div className="flex items-center gap-2 mb-3 pb-1 min-w-0">
                 <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0">Try asking:</span>
                 <div className={`flex items-center gap-2 min-w-0 transition-[opacity,transform] duration-[260ms] ease-out ${questionsFading ? 'opacity-0 translate-y-0.5' : 'opacity-100 translate-y-0'}`}>
@@ -2784,6 +2831,7 @@ export default function App() {
                   ))}
                 </div>
               </div>
+              )}
 
               <div className="relative flex items-end">
                 <textarea
