@@ -44,8 +44,17 @@ if USE_POSTGRES:
     def list_documents(session_id):
         return []
 
-    def add_messages(session_id, pairs):
+    def add_messages(session_id, pairs, chat_id=None):
         pass
+
+    def list_chats(session_id):
+        return []
+
+    def delete_chat(session_id, chat_id):
+        pass
+
+    def first_chunks(session_id, doc_id, n=4):
+        return []
 
     def list_messages(session_id):
         return []
@@ -63,9 +72,9 @@ if USE_POSTGRES:
         return None
 else:
     from .store_sqlite import (  # noqa: F401
-        add_messages, chunk_texts, clear_session, copy_cached_document, delete_all, delete_document,
-        documents_with_other_model, init_db, insert_document, last_session, list_documents,
-        list_messages, load_image, replace_embeddings, save_image, search_chunks,
+        add_messages, chunk_texts, clear_session, copy_cached_document, delete_all, delete_chat, delete_document,
+        documents_with_other_model, first_chunks, init_db, insert_document, last_session, list_chats,
+        list_documents, list_messages, load_image, replace_embeddings, save_image, search_chunks,
     )
 
     BACKEND = "sqlite"

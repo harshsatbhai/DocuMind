@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 
 import numpy as np
@@ -84,7 +85,28 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id);
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS chats (
+            chat_id    TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            title      TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS chats_session ON chats(session_id);
         """)
+        # Several chats share one set of documents. Messages saved before chats existed
+        # are moved into one chat per workspace, titled with its first question.
+        cols = [r[1] for r in c.execute("PRAGMA table_info(messages)")]
+        if "chat_id" not in cols:
+            c.execute("ALTER TABLE messages ADD COLUMN chat_id TEXT")
+        c.execute("CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id)")
+        for row in c.execute("SELECT session_id, MIN(created_at) AS t FROM messages "
+                             "WHERE chat_id IS NULL GROUP BY session_id").fetchall():
+            first = c.execute("SELECT content FROM messages WHERE session_id=? AND chat_id IS NULL AND role='user' "
+                              "ORDER BY created_at, id LIMIT 1", (row["session_id"],)).fetchone()
+            chat_id = str(uuid.uuid4())
+            c.execute("INSERT INTO chats VALUES (?,?,?,?)",
+                      (chat_id, row["session_id"], chat_title(first[0] if first else ""), row["t"]))
+            c.execute("UPDATE messages SET chat_id=? WHERE session_id=? AND chat_id IS NULL", (chat_id, row["session_id"]))
 
 
 def _normalise(vectors) -> np.ndarray:
@@ -162,6 +184,7 @@ def clear_session(session_id):
     with _write() as c:
         c.execute("DELETE FROM documents WHERE session_id=?", (session_id,))
         c.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
+        c.execute("DELETE FROM chats WHERE session_id=?", (session_id,))
         c.execute("DELETE FROM meta WHERE key='last_session' AND value=?", (session_id,))
     prune_images()
 
@@ -220,11 +243,24 @@ def search_chunks(session_id, query_embedding, doc_ids, embed_model, top_k=15):
 
 
 # ---------------------------------------------------------------- chat history
-def add_messages(session_id, pairs):
+def chat_title(question: str, limit: int = 40) -> str:
+    """A tab title from the chat's first question: one line, cut at a word, at most `limit` characters."""
+    text = " ".join((question or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0] or text[:limit]
+    return cut.rstrip(" ,.;:?!") + "…"
+
+
+def add_messages(session_id, pairs, chat_id=None):
+    """Save messages to a chat. The chat is created on its first message and titled with the question."""
     with _write() as c:
         now = time.time()
-        c.executemany("INSERT INTO messages (session_id, role, content, created_at) VALUES (?,?,?,?)",
-                      [(session_id, role, content, now + i * 1e-6) for i, (role, content) in enumerate(pairs)])
+        if chat_id and not c.execute("SELECT 1 FROM chats WHERE chat_id=?", (chat_id,)).fetchone():
+            first_q = next((content for role, content in pairs if role == "user"), "")
+            c.execute("INSERT INTO chats VALUES (?,?,?,?)", (chat_id, session_id, chat_title(first_q), now))
+        c.executemany("INSERT INTO messages (session_id, role, content, created_at, chat_id) VALUES (?,?,?,?,?)",
+                      [(session_id, role, content, now + i * 1e-6, chat_id) for i, (role, content) in enumerate(pairs)])
         c.execute("INSERT OR REPLACE INTO meta VALUES ('last_session', ?)", (session_id,))
 
 
@@ -232,6 +268,31 @@ def list_messages(session_id):
     rows = _conn().execute("SELECT id, role, content FROM messages WHERE session_id=? ORDER BY created_at, id",
                            (session_id,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def list_chats(session_id):
+    """The workspace's chats, oldest first, each with its messages."""
+    c = _conn()
+    chats = [dict(r) for r in c.execute("SELECT chat_id, title, created_at FROM chats WHERE session_id=? "
+                                        "ORDER BY created_at", (session_id,)).fetchall()]
+    for chat in chats:
+        chat["messages"] = [dict(r) for r in c.execute(
+            "SELECT id, role, content FROM messages WHERE chat_id=? ORDER BY created_at, id", (chat["chat_id"],))]
+    return chats
+
+
+def delete_chat(session_id, chat_id):
+    with _write() as c:
+        c.execute("DELETE FROM messages WHERE session_id=? AND chat_id=?", (session_id, chat_id))
+        c.execute("DELETE FROM chats WHERE session_id=? AND chat_id=?", (session_id, chat_id))
+
+
+def first_chunks(session_id, doc_id, n=4):
+    """The opening excerpts of a document, used to suggest questions about it."""
+    rows = _conn().execute("SELECT c.content FROM chunks c JOIN documents d ON d.doc_id=c.doc_id "
+                           "WHERE d.session_id=? AND d.doc_id=? ORDER BY c.idx LIMIT ?",
+                           (session_id, doc_id, n)).fetchall()
+    return [r[0] for r in rows]
 
 
 def last_session():
@@ -246,6 +307,7 @@ def delete_all():
         c.execute("DELETE FROM chunks")
         c.execute("DELETE FROM documents")
         c.execute("DELETE FROM messages")
+        c.execute("DELETE FROM chats")
         c.execute("DELETE FROM meta")
     with _write_lock:
         conn = _conn()

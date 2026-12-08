@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
 import { checkForUpdate, installUpdate, restartApp, DOWNLOAD_PAGE } from './updater';
@@ -139,7 +139,7 @@ function Toast({ message, type, onClose }) {
 
   return createPortal(
     <div 
-      className={`fixed top-6 left-1/2 -translate-x-1/2 z-[9999] transition-all duration-300 ease-in-out ${
+      className={`fixed top-16 left-1/2 -translate-x-1/2 z-[9999] transition-all duration-300 ease-in-out ${
         isVisible ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4'
       }`}
     >
@@ -1294,18 +1294,218 @@ function UpdatePrompt({ update, onLater }) {
   );
 }
 
+
+// ---------------------------------------------------------------- chats, search, answers
+
+const TOP_BTN = 'p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-200 hover:text-gray-800 dark:hover:bg-gray-800 dark:hover:text-gray-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+
+const DEFAULT_QUESTIONS = ["What can you do?", "Show me example use cases", "What file types can you analyze?"];
+const newChat = () => ({ id: newSessionId(), title: '', messages: [], saved: false });
+
+// A tab title from the chat's first question (same rule as the engine).
+function chatTitle(question, limit = 40) {
+  const text = String(question || '').split(/\s+/).filter(Boolean).join(' ');
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit);
+  const word = cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut;
+  return word.replace(/[ ,.;:?!]+$/, '') + '…';
+}
+
+// Answer HTML in display lines: code blocks stay whole, blank lines become one gap.
+function answerLines(html) {
+  const out = [];
+  String(html || '').split(/(<pre[\s\S]*?<\/pre>)/i).forEach((part) => {
+    if (/^<pre/i.test(part)) { out.push({ html: part }); return; }
+    part.split('\n').forEach((line) => {
+      if (line.trim() === '') {
+        if (out.length && !out[out.length - 1].gap) out.push({ gap: true });
+      } else out.push({ html: line });
+    });
+  });
+  while (out.length && out[out.length - 1].gap) out.pop();
+  while (out.length && out[0].gap) out.shift();
+  return out;
+}
+
+// An answer as plain text. A new answer appears line by line; follow() keeps the newest line in view.
+function AnswerText({ html, animate, follow }) {
+  const lines = useMemo(() => answerLines(html), [html]);
+  const step = Math.min(130, 3200 / Math.max(1, lines.length));
+  return (
+    <div className="chat-answer w-full text-[15px] leading-7 text-gray-800 dark:text-gray-200 [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:mt-1 [&_h3]:mb-1 [&_h4]:text-base [&_h4]:font-semibold [&_h4]:mt-1">
+      {lines.map((l, i) => (l.gap
+        ? <div key={i} className="h-3" aria-hidden="true" />
+        : <div key={i}
+               className={animate ? 'answer-line' : undefined}
+               style={animate ? { animationDelay: `${Math.round(i * step)}ms` } : undefined}
+               onAnimationStart={animate && follow ? (e) => follow(e.currentTarget) : undefined}
+               dangerouslySetInnerHTML={{ __html: l.html }} />))}
+    </div>
+  );
+}
+
+// Chat tabs in the top bar. The close button shows on hover, at the tab's right end.
+function ChatTabs({ chats, activeId, onSelect, onClose }) {
+  const listRef = useRef(null);
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+  }, [activeId, chats.length]);
+  return (
+    <div data-tauri-drag-region className="flex-1 min-w-0 h-full flex items-center">
+      <div ref={listRef} role="tablist" aria-label="Chats" className="flex items-center gap-1 overflow-x-auto hide-scrollbar min-w-0">
+        {chats.map((c) => {
+          const active = c.id === activeId;
+          const title = c.title || 'New chat';
+          return (
+            <div key={c.id} className="group/tab relative shrink-0 tab-in">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelect(c.id)}
+                title={title}
+                className={`h-8 w-[168px] pl-3 pr-7 rounded-lg text-[13px] text-left truncate transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  active
+                    ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-medium ring-1 ring-gray-200 dark:ring-gray-800 shadow-sm'
+                    : 'text-gray-500 dark:text-gray-400 hover:bg-gray-200/70 dark:hover:bg-gray-800/70 hover:text-gray-800 dark:hover:text-gray-200'
+                }`}
+              >
+                {title}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onClose(c.id); }}
+                aria-label={`Close ${title}`}
+                title="Close chat"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 transition-opacity focus:outline-none"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      <div data-tauri-drag-region className="flex-1 h-full min-w-[24px]" />
+    </div>
+  );
+}
+
+const fileExt = (name) => (String(name).match(/\.([A-Za-z0-9]+)$/) || [, ''])[1].toLowerCase();
+function DocIcon({ name, className }) {
+  const ext = fileExt(name);
+  if (['xlsx', 'xls', 'csv'].includes(ext)) return <FileSpreadsheet className={className} />;
+  if (IMAGE_EXT_RE.test(name)) return <ImageIcon className={className} />;
+  return <FileText className={className} />;
+}
+
+// Search indexed documents by name or extension (".pdf" or "pdf"). Empty search: the 5 newest.
+function DocSearch({ documents, onClose, onPick, onUpload }) {
+  const [q, setQ] = useState('');
+  const [sel, setSel] = useState(0);
+  const listRef = useRef(null);
+  const query = q.trim().toLowerCase();
+  const newestFirst = useMemo(() => [...documents].reverse(), [documents]);
+  const results = useMemo(() => {
+    if (!query) return newestFirst.slice(0, 5);
+    if (query.startsWith('.')) {
+      const ext = query.slice(1);
+      return newestFirst.filter(d => ext ? fileExt(d.name).startsWith(ext) : true);
+    }
+    return newestFirst.filter(d => d.name.toLowerCase().includes(query));
+  }, [query, newestFirst]);
+  useEffect(() => { setSel(0); }, [query]);
+  useEffect(() => {
+    listRef.current?.querySelector(`[data-idx="${sel}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [sel]);
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); setSel(i => Math.min(results.length - 1, i + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setSel(i => Math.max(0, i - 1)); }
+    else if (e.key === 'Enter' && results[sel]) { e.preventDefault(); onPick(results[sel]); }
+  };
+  return (
+    <div className="fixed inset-0 z-[110] flex items-start justify-center bg-black/40 backdrop-blur-sm px-4 pt-[14vh] modal-fade" onMouseDown={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Search documents"
+           className="w-full max-w-xl bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-800 overflow-hidden modal-pop"
+           onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-3 px-4 border-b border-gray-200 dark:border-gray-800">
+          <Search className="w-4 h-4 text-gray-400 shrink-0" />
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={onKey}
+            placeholder="Search documents by name or type, like .pdf"
+            aria-label="Search documents"
+            className="flex-1 h-12 bg-transparent text-[15px] text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none"
+          />
+          <kbd className="hidden sm:block text-[11px] text-gray-400 border border-gray-200 dark:border-gray-700 rounded px-1.5 py-0.5">Esc</kbd>
+        </div>
+        <div className="px-2 py-2 max-h-[50vh] overflow-y-auto" ref={listRef}>
+          {documents.length === 0 ? (
+            <div className="px-3 py-8 text-center">
+              <p className="text-sm text-gray-500 dark:text-gray-400">No documents indexed yet.</p>
+              <button type="button" onClick={onUpload} className="mt-3 text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline focus:outline-none">Upload files</button>
+            </div>
+          ) : results.length === 0 ? (
+            <p className="px-3 py-8 text-center text-sm text-gray-500 dark:text-gray-400">No documents match “{q.trim()}”.</p>
+          ) : (
+            <>
+              <p className="px-3 pt-1 pb-2 text-xs font-medium text-gray-500 dark:text-gray-400">
+                {query ? `${results.length} ${results.length === 1 ? 'document' : 'documents'}` : 'Recently indexed'}
+              </p>
+              {results.map((d, i) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  data-idx={i}
+                  onMouseMove={() => setSel(i)}
+                  onClick={() => onPick(d)}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-left focus:outline-none ${i === sel ? 'bg-gray-100 dark:bg-gray-800' : ''}`}
+                >
+                  <DocIcon name={d.name} className="w-4 h-4 text-gray-400 shrink-0" />
+                  <span className="flex-1 min-w-0 truncate text-sm text-gray-900 dark:text-gray-100">{d.name}</span>
+                  {fileExt(d.name) && (
+                    <span className="shrink-0 text-[11px] font-medium text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 rounded px-1.5 py-0.5">{fileExt(d.name).toUpperCase()}</span>
+                  )}
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [sessionId, setSessionId] = useState(null);
   const [documents, setDocuments] = useState([]);
   const [selectedDocs, setSelectedDocs] = useState(new Set());
   
-  const [messages, setMessages] = useState([
-    {
-      id: 'msg-0',
-      role: 'assistant',
-      content: "Hello! I am DocuMind.\n\nI am your intelligent AI document assistant. To get started, simply upload your documents and ask me questions about their content. I will analyze the text and provide answers based solely on the information within your files."
-    }
-  ]);
+  // Chats: each has its own messages; all of them use the same indexed documents.
+  const [chats, setChats] = useState(() => [newChat()]);
+  const [activeChatId, setActiveChatId] = useState(null);
+  const activeChat = chats.find(c => c.id === activeChatId) || chats[chats.length - 1];
+  const messages = activeChat.messages;
+  const setChatMessages = (chatId, update) => setChats(prev => prev.map(c => (
+    c.id === chatId ? { ...c, messages: typeof update === 'function' ? update(c.messages) : update } : c)));
+  const setMessages = (update) => setChatMessages(activeChat.id, update);
+  const [pendingChats, setPendingChats] = useState(() => new Set());   // chats waiting for an answer
+  const isTyping = pendingChats.has(activeChat.id);
+  const [chatToDelete, setChatToDelete] = useState(null);
+  const [showSearch, setShowSearch] = useState(false);
+  const [highlightDoc, setHighlightDoc] = useState(null);
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try { return localStorage.getItem('sidebarHidden') !== '1'; } catch { return true; }
+  });
+  const toggleSidebar = () => setSidebarOpen((o) => {
+    try { localStorage.setItem('sidebarHidden', o ? '1' : '0'); } catch { /* storage unavailable */ }
+    return !o;
+  });
+  // "Try asking": questions about the newest document, or DocuMind's own questions.
+  const [suggest, setSuggest] = useState(null);       // { sessionId, docId, questions }
+  const suggestReq = useRef(0);
   
   const [input, setInput] = useState('');
   
@@ -1313,12 +1513,10 @@ export default function App() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadEta, setUploadEta] = useState('');
   
-  const [isTyping, setIsTyping] = useState(false);
   
   const [editingMsgId, setEditingMsgId] = useState(null);
   const [editContent, setEditContent] = useState('');
   
-  const [showClearModal, setShowClearModal] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState(null);
   const [showSupportedFiles, setShowSupportedFiles] = useState(false);
@@ -1363,7 +1561,28 @@ export default function App() {
     return false;
   });
 
+  useEffect(() => {
+    try { if (activeChatId) localStorage.setItem('activeChat', activeChatId); } catch { /* storage unavailable */ }
+  }, [activeChatId]);
+  useEffect(() => {
+    try { if (suggest) localStorage.setItem('suggestedQuestions', JSON.stringify(suggest)); } catch { /* storage unavailable */ }
+  }, [suggest]);
+
+  // Cmd/Ctrl+K opens document search.
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowSearch(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const messagesEndRef = useRef(null);
+  const chatScrollRef = useRef(null);
+  const followAnswer = useRef(true);   // keep the newest answer line in view unless the user scrolled up
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
   const docListRef = useRef(null);
@@ -1385,9 +1604,23 @@ export default function App() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
+  // New messages: scroll down. A new answer scrolls itself as its lines appear (followLine).
+  const lastMsg = messages[messages.length - 1];
   useEffect(() => {
+    followAnswer.current = true;
+    if (lastMsg && lastMsg.animate) return;
     scrollToBottom();
-  }, [messages, isTyping]);
+  }, [messages.length, isTyping, activeChat.id]);
+  const followLine = (el) => {
+    const box = chatScrollRef.current;
+    if (!box || !followAnswer.current) return;
+    const over = el.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom + 24;
+    if (over > 0) box.scrollBy({ top: over, behavior: 'smooth' });
+  };
+  const onChatScroll = (e) => {
+    const box = e.currentTarget;
+    followAnswer.current = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  };
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -1445,8 +1678,20 @@ export default function App() {
           const docs = (ws.data.documents || []).map(d => ({ id: d.doc_id, name: d.filename, chunks: d.chunks_count }));
           setDocuments(docs);
           setSelectedDocs(new Set(docs.map(d => d.id)));
-          const restored = (ws.data.messages || []).map(m => ({ id: `db-${m.id}`, role: m.role, content: m.content }));
-          if (restored.length) setMessages(prev => [prev[0], ...restored]);
+          const restored = (ws.data.chats || []).map(c => ({
+            id: c.chat_id, title: c.title, saved: true,
+            messages: (c.messages || []).map(m => ({ id: `db-${m.id}`, role: m.role, content: m.content })),
+          }));
+          if (restored.length) {
+            setChats(restored);
+            let last = null;
+            try { last = localStorage.getItem('activeChat'); } catch { /* storage unavailable */ }
+            setActiveChatId(restored.some(c => c.id === last) ? last : restored[restored.length - 1].id);
+          }
+          try {
+            const saved = JSON.parse(localStorage.getItem('suggestedQuestions') || 'null');
+            if (saved && saved.sessionId === ws.data.session_id && docs.some(d => d.id === saved.docId)) setSuggest(saved);
+          } catch { /* storage unavailable */ }
         }
         // Keep the logo up for a moment at least, so a fast start doesn't flash.
         const wait = 700 - (Date.now() - shownAt);
@@ -1544,7 +1789,9 @@ export default function App() {
     setSessionId(null);
     setDocuments([]);
     setSelectedDocs(new Set());
-    setMessages(prev => [prev[0]]);
+    setChats([newChat()]);
+    setActiveChatId(null);
+    setSuggest(null);
     setShowSettings(false);
     const st = await apiJson('/status');
     if (st.ok) setAppStatus(st.data);
@@ -1664,6 +1911,7 @@ export default function App() {
         }]);
       });
       if (newDocs.length > 0) {
+        suggestFor(data.session_id, newDocs[newDocs.length - 1]);   // several files: only the last one
         const hidden = finished.reduce((n, j) => n + ((j.doc && j.doc.secrets_hidden) || 0), 0);
         const note = hidden ? ` ${hidden} password${hidden === 1 ? '' : 's'}, key${hidden === 1 ? '' : 's'} or card number${hidden === 1 ? '' : 's'} hidden from NVIDIA.` : '';
         showToast(`Successfully indexed ${newDocs.length} document(s).${note}`, 'success');
@@ -1679,7 +1927,33 @@ export default function App() {
     }
   };
 
+  // Ask the AI for 3 questions about a newly indexed document; keep the current ones if it fails.
+  const suggestFor = async (sid, doc) => {
+    const req = ++suggestReq.current;
+    const form = new FormData();
+    form.append('session_id', sid);
+    form.append('doc_id', doc.id);
+    try {
+      const { ok, data } = await apiJson('/suggest', { method: 'POST', body: form });
+      if (ok && req === suggestReq.current && Array.isArray(data.questions) && data.questions.length === 3) {
+        setSuggest({ sessionId: sid, docId: doc.id, questions: data.questions });
+      }
+    } catch { /* keep the current questions */ }
+  };
+
   const triggerFilePicker = () => fileInputRef.current?.click();
+
+  // Search result picked: show the sidebar, scroll to the document and highlight it briefly.
+  const revealDoc = (doc) => {
+    setShowSearch(false);
+    const wasOpen = sidebarOpen;
+    if (!wasOpen) toggleSidebar();
+    setTimeout(() => {
+      document.getElementById(`doc-${doc.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      setHighlightDoc(doc.id);
+      setTimeout(() => setHighlightDoc(h => (h === doc.id ? null : h)), 1800);
+    }, wasOpen ? 0 : 320);
+  };
 
   const toggleDoc = (docId) => {
     setSelectedDocs(prev => {
@@ -1711,7 +1985,8 @@ export default function App() {
   };
 
   const executeQuery = async (text, msgId) => {
-    setIsTyping(true);
+    const chatId = activeChat.id;
+    setPendingChats(prev => new Set(prev).add(chatId));
 
     // Every chat gets a session id, so its history can be saved and restored (desktop app).
     let sid = sessionId;
@@ -1722,6 +1997,7 @@ export default function App() {
     const formData = new FormData();
     formData.append('session_id', sid);
     formData.append('question', text);
+    formData.append('chat_id', chatId);
     selectedDocs.forEach(id => formData.append('doc_ids', id));
 
     try {
@@ -1729,18 +2005,24 @@ export default function App() {
       const data = await res.json();
 
       if (res.ok) {
-        setMessages(prev => [...prev, {
-          id: `msg-${Date.now()}`,
-          role: 'assistant',
-          content: data.answer
-        }]);
+        const answerId = `msg-${Date.now()}`;
+        setChats(prev => prev.map(c => (c.id === chatId ? {
+          ...c,
+          saved: true,
+          title: c.title || chatTitle(text),
+          messages: [...c.messages, { id: answerId, role: 'assistant', content: data.answer, animate: true }],
+        } : c)));
+        // Once the lines have appeared, show the answer without the effect (e.g. after switching tabs).
+        const lines = answerLines(data.answer).length;
+        const revealMs = lines * Math.min(130, 3200 / Math.max(1, lines)) + 700;
+        setTimeout(() => setChatMessages(chatId, prev => prev.map(m => (m.id === answerId ? { ...m, animate: false } : m))), revealMs);
       } else {
         showToast(`Query failed: ${data.detail}`, 'error');
       }
     } catch (err) {
       showToast("Error getting answer.", 'error');
     } finally {
-      setIsTyping(false);
+      setPendingChats(prev => { const next = new Set(prev); next.delete(chatId); return next; });
     }
   };
 
@@ -1793,21 +2075,54 @@ export default function App() {
     setEditContent('');
   };
 
-  const confirmClearSession = () => {
-    // Remove this session's documents and chat history from storage too, not just from the screen.
-    if (sessionId) api(`/session/${sessionId}`, { method: 'DELETE' }).catch(() => {});
-    setSessionId(null);
-    setDocuments([]);
-    setSelectedDocs(new Set());
-    setMessages([messages[0]]); 
-    setShowClearModal(false);
+  // "+": open an empty chat (reuse one that is still empty).
+  const startNewChat = () => {
+    const empty = chats.find(c => c.messages.length === 0 && !pendingChats.has(c.id));
+    if (empty) setActiveChatId(empty.id);
+    else {
+      const c = newChat();
+      setChats(prev => [...prev, c]);
+      setActiveChatId(c.id);
+    }
+    setInput('');
+    setTimeout(() => textareaRef.current?.focus(), 0);
   };
 
-  const suggestedQuestions = [
-    "What can you do?",
-    "Show me example use cases",
-    "What file types can you analyze?",
-  ];
+  // Close button on a tab, or the bin: an empty chat closes at once, otherwise confirm first.
+  const requestDeleteChat = (chatId) => {
+    const chat = chats.find(c => c.id === chatId);
+    if (!chat) return;
+    if (chat.messages.length === 0 && !pendingChats.has(chatId)) deleteChat(chatId);
+    else setChatToDelete(chatId);
+  };
+  const deleteChat = (chatId) => {
+    const chat = chats.find(c => c.id === chatId);
+    if (chat && chat.saved && sessionId) api(`/session/${sessionId}/chat/${chatId}`, { method: 'DELETE' }).catch(() => {});
+    const idx = chats.findIndex(c => c.id === chatId);
+    const rest = chats.filter(c => c.id !== chatId);
+    if (rest.length === 0) {
+      const c = newChat();
+      setChats([c]);
+      setActiveChatId(c.id);
+    } else {
+      setChats(rest);
+      if (chatId === activeChat.id) setActiveChatId(rest[Math.max(0, idx - 1)].id);
+    }
+    setChatToDelete(null);
+  };
+
+  // "Try asking": questions about the newest document while it is indexed, otherwise DocuMind's own.
+  const targetQuestions = (suggest && documents.some(d => d.id === suggest.docId)) ? suggest.questions : DEFAULT_QUESTIONS;
+  const targetKey = targetQuestions.join('\n');
+  const [shownQuestions, setShownQuestions] = useState(DEFAULT_QUESTIONS);
+  const [questionsFading, setQuestionsFading] = useState(false);
+  useEffect(() => {
+    if (shownQuestions.join('\n') === targetKey) return undefined;
+    setQuestionsFading(true);
+    const t = setTimeout(() => { setShownQuestions(targetQuestions); setQuestionsFading(false); }, 260);
+    return () => clearTimeout(t);
+  }, [targetKey]);
+  const suggestedQuestions = shownQuestions;
 
   const radius = 20;
   const circumference = 2 * Math.PI * radius;
@@ -1849,32 +2164,45 @@ export default function App() {
         </div>
       )}
 
-      {showClearModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4">
-          <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-gray-700">
-            <div className="flex items-center gap-3 mb-4 text-red-600 dark:text-red-400">
-              <AlertTriangle className="w-6 h-6" />
-              <h3 className="text-lg font-semibold">Clear Chat?</h3>
-            </div>
-            <p className="text-sm text-gray-600 dark:text-gray-300 mb-6">
-              Are you sure you want to clear the current session? This will delete all messages and remove your uploaded documents from the current workspace.
-            </p>
-            <div className="flex justify-end gap-3">
-              <button 
-                onClick={() => setShowClearModal(false)}
-                className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus:outline-none"
-              >
-                Cancel
-              </button>
-              <button 
-                onClick={confirmClearSession}
-                className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors focus:outline-none"
-              >
-                Yes, Clear
-              </button>
+      {chatToDelete && (() => {
+        const chat = chats.find(c => c.id === chatToDelete);
+        return (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4 modal-fade">
+            <div role="alertdialog" aria-modal="true" aria-labelledby="delete-chat-title" className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-gray-700 modal-pop">
+              <div className="flex items-center gap-3 mb-4 text-red-600 dark:text-red-400">
+                <AlertTriangle className="w-6 h-6" />
+                <h3 id="delete-chat-title" className="text-lg font-semibold">Delete this chat?</h3>
+              </div>
+              <p className="text-sm text-gray-600 dark:text-gray-300 mb-6">
+                {chat && chat.title ? <>“{chat.title}” and its messages will be deleted.</> : 'This chat and its messages will be deleted.'} Your documents stay indexed.
+              </p>
+              <div className="flex justify-end gap-3">
+                <button
+                  onClick={() => setChatToDelete(null)}
+                  className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors focus:outline-none"
+                >
+                  Cancel
+                </button>
+                <button
+                  autoFocus
+                  onClick={() => deleteChat(chatToDelete)}
+                  className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                >
+                  Delete
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        );
+      })()}
+
+      {showSearch && (
+        <DocSearch
+          documents={documents}
+          onClose={() => setShowSearch(false)}
+          onPick={revealDoc}
+          onUpload={() => { setShowSearch(false); triggerFilePicker(); }}
+        />
       )}
 
       {!launchGone && !backendError && (
@@ -2084,23 +2412,46 @@ export default function App() {
 
       <header data-entering={engineReady && !launchGone ? '' : undefined}
         data-tauri-drag-region
-        className={`${isDesktop && isMacOS ? 'h-12' : 'h-10'} flex items-center justify-between bg-gray-50 dark:bg-gray-950 shrink-0 transition-colors duration-200 z-10 relative select-none ${
-          isDesktop && isMacOS ? 'pl-20 pr-3' : drawsOwnWindowControls ? 'pl-4 pr-1' : 'px-4'
+        className={`${isDesktop && isMacOS ? 'h-12' : 'h-10'} flex items-center bg-gray-50 dark:bg-gray-950 shrink-0 transition-colors duration-200 z-10 relative select-none ${
+          isDesktop && isMacOS ? 'pr-3' : drawsOwnWindowControls ? 'pr-1' : 'pr-4'
         }`}
       >
-        <div data-tauri-drag-region className="flex-1 h-full" />
-        <div data-tauri-drag-region className="flex items-center gap-2">
-          {documents.length > 0 && (
-            <div className="bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400 px-2.5 py-0.5 rounded-full text-xs font-medium flex items-center gap-1.5 border border-green-200 dark:border-green-800 mr-1">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              {documents.length} docs indexed
-            </div>
-          )}
-          
+        {/* Sidebar and search buttons: next to the traffic lights on a Mac, top-left elsewhere.
+            While the sidebar is open this area is as wide as the sidebar, so the chat tabs start above the chat. */}
+        <div
+          data-tauri-drag-region
+          className={`flex items-center gap-1 h-full shrink-0 transition-[width] duration-300 ease-out ${isDesktop && isMacOS ? 'pl-[78px]' : 'pl-3'}`}
+          style={{ width: sidebarOpen ? 320 : (isDesktop && isMacOS ? 160 : 92) }}
+        >
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className={TOP_BTN}
+            title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            aria-expanded={sidebarOpen}
+          >
+            {sidebarOpen ? <PanelLeftClose className="w-[18px] h-[18px]" /> : <PanelLeftOpen className="w-[18px] h-[18px]" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSearch(true)}
+            className={TOP_BTN}
+            title={`Search documents (${isMacOS ? '⌘' : 'Ctrl+'}K)`}
+            aria-label="Search documents"
+          >
+            <Search className="w-[18px] h-[18px]" />
+          </button>
+        </div>
+
+        <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} />
+
+        <div data-tauri-drag-region className="flex items-center gap-2 shrink-0 pl-2">
+
           {isDesktop && (
             <button
               onClick={() => openSettings()}
-              className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-200 hover:text-gray-800 dark:hover:bg-gray-800 dark:hover:text-gray-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              className={TOP_BTN}
               title="Settings"
               aria-label="Settings"
             >
@@ -2110,7 +2461,7 @@ export default function App() {
 
           <button 
             onClick={toggleTheme}
-            className="p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-200 hover:text-gray-800 dark:hover:bg-gray-800 dark:hover:text-gray-100 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className={TOP_BTN}
             title={isDarkMode ? 'Light mode' : 'Dark mode'}
             aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
           >
@@ -2123,7 +2474,12 @@ export default function App() {
 
       <div className="flex flex-1 overflow-hidden" data-entering={engineReady && !launchGone ? '' : undefined}>
         
-        <aside className="w-80 bg-gray-50 dark:bg-gray-950 flex flex-col px-6 pb-6 pt-2 shrink-0 transition-colors duration-200 relative z-20 outline-none">
+        <aside
+          className={`bg-gray-50 dark:bg-gray-950 shrink-0 relative z-20 outline-none overflow-hidden transition-[width,opacity] duration-300 ease-out ${sidebarOpen ? 'w-80 opacity-100' : 'w-0 opacity-0'}`}
+          inert={sidebarOpen ? undefined : ''}
+          aria-hidden={sidebarOpen ? undefined : true}
+        >
+        <div className="w-80 h-full flex flex-col px-6 pb-6 pt-2">
 
           <h1 className="font-semibold text-gray-900 dark:text-white text-lg leading-tight tracking-tight mb-6 shrink-0">DocuMind</h1>
           
@@ -2221,7 +2577,7 @@ export default function App() {
             >
               <div className="space-y-2 pb-6">
                 {documents.map((doc) => (
-                  <div key={doc.id} className="relative group/doc flex items-start gap-3 p-3 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm">
+                  <div key={doc.id} id={`doc-${doc.id}`} className={`relative group/doc flex items-start gap-3 p-3 bg-white dark:bg-gray-900 border rounded-lg shadow-sm transition-[border-color,box-shadow] duration-500 ${highlightDoc === doc.id ? 'border-blue-500 ring-2 ring-blue-500/30' : 'border-gray-200 dark:border-gray-700'}`}>
                     <input 
                       type="checkbox" 
                       checked={selectedDocs.has(doc.id)}
@@ -2287,17 +2643,17 @@ export default function App() {
             </div>
             </div>
           </div>
+        </div>
         </aside>
 
         <main className="flex-1 flex flex-col bg-white dark:bg-gray-900 min-w-0 transition-colors duration-200 z-10 relative overflow-hidden rounded-tl-2xl border-t border-l border-gray-200 dark:border-gray-800">
           
-          <div className="h-16 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between px-6 shrink-0 bg-white dark:bg-gray-900">
+          <div className="h-14 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between px-6 shrink-0 bg-white dark:bg-gray-900">
             <div className="flex items-center gap-3">
-              <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">Chat</h2>
               {selectedDocs.size > 0 ? (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 rounded-md text-xs font-medium border border-green-200 dark:border-green-800/50">
                   <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse"></div>
-                  {selectedDocs.size} Document{selectedDocs.size !== 1 ? 's' : ''} Active
+                  Active Document(s): {selectedDocs.size}
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-md text-xs font-medium border border-gray-200 dark:border-gray-700">
@@ -2307,22 +2663,43 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-3">
-              <button 
-                onClick={() => setShowClearModal(true)} 
-                className="flex items-center gap-2 text-sm font-medium text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 px-3 py-1.5 rounded-lg transition-colors focus:outline-none"
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={startNewChat}
+                className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                title="New chat"
+                aria-label="New chat"
               >
-                <Trash2 className="w-4 h-4" /> Clear
+                <Plus className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => requestDeleteChat(activeChat.id)}
+                disabled={chats.length === 1 && messages.length === 0}
+                className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-40 disabled:pointer-events-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                title="Delete this chat"
+                aria-label="Delete this chat"
+              >
+                <Trash2 className="w-[18px] h-[18px]" />
               </button>
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-6 bg-gray-50/30 dark:bg-gray-900/50">
-            <div className="max-w-4xl mx-auto w-full space-y-6">
+          <div ref={chatScrollRef} onScroll={onChatScroll} className="flex-1 overflow-y-auto p-6 bg-gray-50/30 dark:bg-gray-900/50">
+            {messages.length === 0 && !isTyping ? (
+              <div key={activeChat.id} className="h-full flex flex-col items-center justify-center text-center px-6 pb-10 empty-in">
+                <Logo className="w-14 h-14 mb-6 drop-shadow-sm" />
+                <h2 className="text-2xl font-semibold tracking-tight text-gray-800 dark:text-gray-100 max-w-md text-balance">
+                  Get answers from your PDFs, spreadsheets, slides and photos
+                </h2>
+              </div>
+            ) : (
+            <div className="max-w-3xl mx-auto w-full space-y-7">
               {messages.map((msg, idx) => (
                 <div key={msg.id || idx} className={`flex ${msg.role === 'user' ? 'justify-end' : ''}`}>
                   
-                  <div className={`max-w-[80%] flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
+                  <div className={`flex flex-col ${msg.role === 'user' ? 'max-w-[80%] items-end' : 'w-full items-start'}`}>
                     
                     {editingMsgId === msg.id ? (
                       <div className="flex flex-col gap-2 w-full min-w-[300px]">
@@ -2341,15 +2718,13 @@ export default function App() {
                           </button>
                         </div>
                       </div>
-                    ) : (
-                      <div 
-                        className={`px-5 py-3.5 rounded-2xl text-sm leading-relaxed ${
-                          msg.role === 'user' 
-                            ? 'bg-blue-600 text-white rounded-tr-sm whitespace-pre-wrap' 
-                            : 'chat-answer bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-200 rounded-tl-sm shadow-sm [&>h3]:text-xl [&>h3]:font-bold [&>h3]:mt-2 [&>h3]:mb-2 [&>h4]:text-lg [&>h4]:font-semibold [&>h4]:mt-3 [&>h4]:mb-1'
-                        }`}
+                    ) : msg.role === 'user' ? (
+                      <div
+                        className="px-5 py-3 rounded-2xl rounded-tr-sm text-sm leading-relaxed bg-blue-600 text-white whitespace-pre-wrap"
                         dangerouslySetInnerHTML={{ __html: msg.content.replace(/\n/g, '<br/>') }}
                       />
+                    ) : (
+                      <AnswerText html={msg.content} animate={!!msg.animate} follow={followLine} />
                     )}
                     
                     {msg.report && (
@@ -2382,31 +2757,32 @@ export default function App() {
               ))}
               
               {isTyping && (
-                <div className="flex">
-                  <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-5 py-4 rounded-2xl rounded-tl-sm shadow-sm flex gap-1 items-center">
-                    <div className="w-2 h-2 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce"></div>
-                    <div className="w-2 h-2 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce [animation-delay:0.2s]"></div>
-                    <div className="w-2 h-2 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce [animation-delay:0.4s]"></div>
-                  </div>
+                <div className="h-7 flex items-center" role="status" aria-label="DocuMind is answering">
+                  <span className="thinking-dot" />
                 </div>
               )}
               <div ref={messagesEndRef} />
             </div>
+            )}
           </div>
 
           <div className="p-4 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shrink-0">
             <div className="max-w-4xl mx-auto w-full">
-              <div className="flex items-center gap-2 mb-3 overflow-x-auto pb-1">
+              <div className="flex items-center gap-2 mb-3 pb-1 min-w-0">
                 <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0">Try asking:</span>
-                {suggestedQuestions.map((q, i) => (
-                  <button 
-                    key={i} 
-                    onClick={() => handleSendMessage(q)}
-                    className="whitespace-nowrap px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-full text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors focus:outline-none"
-                  >
-                    {q}
-                  </button>
-                ))}
+                <div className={`flex items-center gap-2 min-w-0 transition-[opacity,transform] duration-[260ms] ease-out ${questionsFading ? 'opacity-0 translate-y-0.5' : 'opacity-100 translate-y-0'}`}>
+                  {suggestedQuestions.map((q) => (
+                    <button
+                      key={q}
+                      onClick={() => handleSendMessage(q)}
+                      disabled={isTyping}
+                      title={q}
+                      className="min-w-0 truncate px-3 py-1.5 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-full text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="relative flex items-end">

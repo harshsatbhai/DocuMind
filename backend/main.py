@@ -401,9 +401,9 @@ def delete_all_data():
 def workspace():
     session_id = storage.last_session()
     if not session_id:
-        return {"session_id": None, "documents": [], "messages": []}
+        return {"session_id": None, "documents": [], "chats": []}
     return {"session_id": session_id, "documents": storage.list_documents(session_id),
-            "messages": storage.list_messages(session_id)}
+            "chats": storage.list_chats(session_id)}
 
 async def read_limited(file: UploadFile, max_bytes: int):
     """Read an upload in 1 MB pieces; return None as soon as it exceeds max_bytes.
@@ -471,7 +471,8 @@ def list_jobs(session_id: str, job_ids: List[str] = Query(default=[])):
 async def query(
     session_id: str = Form(None),
     question: str = Form(...),
-    doc_ids: List[str] = Form([])
+    doc_ids: List[str] = Form([]),
+    chat_id: str = Form(None),
 ):
     context = ""
     photos = []  # (filename, jpeg) the image model should look at again
@@ -570,7 +571,7 @@ User Input: {question}"""
         raise HTTPException(status_code=500, detail=f"LLM failed: {str(e)}")
 
     if session_id:
-        storage.add_messages(session_id, [("user", question), ("assistant", final_answer)])
+        storage.add_messages(session_id, [("user", question), ("assistant", final_answer)], chat_id)
     return {"answer": final_answer}
 
 
@@ -632,6 +633,53 @@ def _retrieve(session_id: str, question: str, doc_ids: list[str]):
 def delete_session_route(session_id: str):
     storage.clear_session(session_id)
     return {"status": "cleared"}
+
+@app.delete("/session/{session_id}/chat/{chat_id}")
+def delete_chat_route(session_id: str, chat_id: str):
+    storage.delete_chat(session_id, chat_id)
+    return {"status": "deleted"}
+
+
+SUGGEST_PROMPT = """Write exactly 3 short questions a person would ask about the document excerpt below.
+Rules:
+1. Each question has at most 7 words and ends with a question mark.
+2. Ask about the document's real content (names, numbers, topics), not about the file itself.
+3. Write them in the document's language.
+4. Reply with the 3 questions only, one per line, with no numbering and nothing else."""
+
+
+def _parse_questions(text: str) -> list[str]:
+    out = []
+    for line in re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).splitlines():
+        q = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip('"').replace("**", "").strip()
+        if q.endswith("?") and 3 <= len(q) <= 80 and q not in out:
+            out.append(q)
+    return out[:3]
+
+
+@app.post("/suggest")
+async def suggest_questions(session_id: str = Form(...), doc_id: str = Form(...)):
+    """Three short questions about one document, for the 'Try asking' row."""
+    # Excerpts start with a "[Source: file | location]" line for answers; it is not content.
+    chunks = [re.sub(r"^\[Source: [^\]]*\]\s*", "", c) for c in storage.first_chunks(session_id, doc_id)]
+    excerpt = "\n\n".join(chunks)[:3000]
+    if not excerpt.strip():
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        raw = await run_in_threadpool(ai.chat, SUGGEST_PROMPT, f"Document excerpt:\n{excerpt}")
+    except ai.AIError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Suggesting questions failed: {e}")
+    text = str(raw)
+    hider = getattr(raw, "redactor", None)
+    if hider and hider.count:
+        text = hider.restore(text, "masked", html_escape=False)
+    questions = _parse_questions(text)
+    if len(questions) < 3:
+        raise HTTPException(status_code=502, detail="The AI didn't suggest usable questions.")
+    return {"questions": questions}
+
 
 @app.delete("/session/{session_id}/document/{doc_id}")
 def delete_document_route(session_id: str, doc_id: str):
