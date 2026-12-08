@@ -68,7 +68,7 @@ def _run(job_id, session_id, filename, data):
     try:
         sha = hashlib.sha256(data).hexdigest()
         model = ai.embed_model_id()
-        reused = storage.copy_cached_document(sha, model, session_id, doc_id, filename)
+        reused = storage.copy_cached_document(sha, model, session_id, doc_id, filename, size_bytes=len(data))
         if reused is not None:
             _update(job_id, stage="reused")
             chunks_count = reused
@@ -84,11 +84,12 @@ def _run(job_id, session_id, filename, data):
             embeddings = ai.embed(chunks, kind="passage",
                                   progress=lambda stage, done, total: _update(job_id, stage=stage, done=done, total=total))
             _update(job_id, stage="saving")
-            storage.insert_document(session_id, doc_id, filename, sha, model, chunks, embeddings)
+            storage.insert_document(session_id, doc_id, filename, sha, model, chunks, embeddings, size_bytes=len(data))
             chunks_count = len(chunks)
             hidden = redact.count("\n".join(chunks)) if ai.redacting() else 0
         _update(job_id, status="done", stage="done",
                 doc={"doc_id": doc_id, "filename": filename, "chunks_count": chunks_count,
+                     "size_bytes": len(data), "created_at": time.time(),
                      "secrets_hidden": hidden if reused is None else 0})
     except Exception as e:
         message = str(e)

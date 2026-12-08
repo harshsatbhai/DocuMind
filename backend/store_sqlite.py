@@ -95,6 +95,9 @@ def init_db():
         """)
         # Several chats share one set of documents. Messages saved before chats existed
         # are moved into one chat per workspace, titled with its first question.
+        # File size, shown in the documents table (0 for documents indexed before it was stored).
+        if "size_bytes" not in [r[1] for r in c.execute("PRAGMA table_info(documents)")]:
+            c.execute("ALTER TABLE documents ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0")
         cols = [r[1] for r in c.execute("PRAGMA table_info(messages)")]
         if "chat_id" not in cols:
             c.execute("ALTER TABLE messages ADD COLUMN chat_id TEXT")
@@ -117,17 +120,20 @@ def _normalise(vectors) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- documents
-def insert_document(session_id, doc_id, filename, sha256, embed_model, chunks, embeddings):
+_DOC_COLS = "(doc_id, session_id, filename, sha256, embed_model, dim, chunks_count, created_at, size_bytes)"
+
+
+def insert_document(session_id, doc_id, filename, sha256, embed_model, chunks, embeddings, size_bytes=0):
     vecs = _normalise(embeddings)
     with _write() as c:
-        c.execute("INSERT INTO documents VALUES (?,?,?,?,?,?,?,?)",
-                  (doc_id, session_id, filename, sha256, embed_model, vecs.shape[1], len(chunks), time.time()))
+        c.execute(f"INSERT INTO documents {_DOC_COLS} VALUES (?,?,?,?,?,?,?,?,?)",
+                  (doc_id, session_id, filename, sha256, embed_model, vecs.shape[1], len(chunks), time.time(), size_bytes))
         c.executemany("INSERT INTO chunks (doc_id, idx, content, embedding) VALUES (?,?,?,?)",
                       [(doc_id, i, text, vecs[i].tobytes()) for i, text in enumerate(chunks)])
         c.execute("INSERT OR REPLACE INTO meta VALUES ('last_session', ?)", (session_id,))
 
 
-def copy_cached_document(sha256, embed_model, session_id, doc_id, filename):
+def copy_cached_document(sha256, embed_model, session_id, doc_id, filename, size_bytes=0):
     """Same file already indexed with the same model (any session)? Copy its chunks: no re-parsing,
     no re-embedding. Returns the chunk count, or None when there is nothing to reuse."""
     c = _conn()
@@ -137,8 +143,8 @@ def copy_cached_document(sha256, embed_model, session_id, doc_id, filename):
         return None
     with _write() as w:
         n = w.execute("SELECT COUNT(*) FROM chunks WHERE doc_id=?", (src["doc_id"],)).fetchone()[0]
-        w.execute("INSERT INTO documents VALUES (?,?,?,?,?,?,?,?)",
-                  (doc_id, session_id, filename, sha256, embed_model, src["dim"], n, time.time()))
+        w.execute(f"INSERT INTO documents {_DOC_COLS} VALUES (?,?,?,?,?,?,?,?,?)",
+                  (doc_id, session_id, filename, sha256, embed_model, src["dim"], n, time.time(), size_bytes))
         w.execute("INSERT INTO chunks (doc_id, idx, content, embedding) "
                   "SELECT ?, idx, content, embedding FROM chunks WHERE doc_id=? ORDER BY idx",
                   (doc_id, src["doc_id"]))
@@ -147,7 +153,7 @@ def copy_cached_document(sha256, embed_model, session_id, doc_id, filename):
 
 
 def list_documents(session_id):
-    rows = _conn().execute("SELECT doc_id, filename, chunks_count, embed_model FROM documents "
+    rows = _conn().execute("SELECT doc_id, filename, chunks_count, embed_model, size_bytes, created_at FROM documents "
                            "WHERE session_id=? ORDER BY created_at", (session_id,)).fetchall()
     return [dict(r) for r in rows]
 

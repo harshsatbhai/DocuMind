@@ -17,10 +17,10 @@ if USE_POSTGRES:
     def init_db():
         _pg.init_db()
 
-    def insert_document(session_id, doc_id, filename, sha256, embed_model, chunks, embeddings):
+    def insert_document(session_id, doc_id, filename, sha256, embed_model, chunks, embeddings, size_bytes=0):
         _pg.insert_chunks(session_id, doc_id, filename, chunks, embeddings)
 
-    def copy_cached_document(*args):
+    def copy_cached_document(*args, **kwargs):
         return None
 
     def search_chunks(session_id, query_embedding, doc_ids, embed_model, top_k=15):

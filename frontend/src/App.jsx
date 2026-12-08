@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, ChevronLeft, ChevronRight, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, ChevronLeft, Filter, ChevronRight, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
 import { checkForUpdate, installUpdate, restartApp, DOWNLOAD_PAGE } from './updater';
@@ -1521,6 +1521,246 @@ function DocSearch({ documents, onClose, onPick, onUpload }) {
   );
 }
 
+
+// ---------------------------------------------------------------- documents table
+
+function formatSize(bytes) {
+  if (!bytes) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// 24-hour time, e.g. 17:43:22. Earlier days also show the date: 8 Dec 17:43:22.
+function formatUploaded(seconds) {
+  if (!seconds) return '—';
+  const d = new Date(seconds * 1000);
+  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time}`;
+}
+
+const NO_FILTERS = { types: [], size: 'any', chunks: 'any', uploaded: 'any' };
+const SIZE_OPTIONS = [['any', 'Any size'], ['lt1', 'Under 1 MB'], ['1to5', '1 – 5 MB'], ['gt5', 'Over 5 MB']];
+const CHUNK_OPTIONS = [['any', 'Any'], ['1to10', '1 – 10'], ['11to50', '11 – 50'], ['gt50', 'Over 50']];
+const UPLOADED_OPTIONS = [['any', 'Any time'], ['15m', 'Last 15 minutes'], ['1h', 'Last hour'], ['today', 'Today'], ['before', 'Before today']];
+
+function passesFilters(doc, f) {
+  const mb = (doc.size || 0) / 1024 / 1024;
+  if (f.types.length && !f.types.includes(fileExt(doc.name))) return false;
+  if (f.size === 'lt1' && !(mb < 1)) return false;
+  if (f.size === '1to5' && !(mb >= 1 && mb <= 5)) return false;
+  if (f.size === 'gt5' && !(mb > 5)) return false;
+  if (f.chunks === '1to10' && !(doc.chunks >= 1 && doc.chunks <= 10)) return false;
+  if (f.chunks === '11to50' && !(doc.chunks >= 11 && doc.chunks <= 50)) return false;
+  if (f.chunks === 'gt50' && !(doc.chunks > 50)) return false;
+  const age = Date.now() / 1000 - (doc.uploadedAt || 0);
+  const startOfToday = new Date().setHours(0, 0, 0, 0) / 1000;
+  if (f.uploaded === '15m' && !(age <= 15 * 60)) return false;
+  if (f.uploaded === '1h' && !(age <= 3600)) return false;
+  if (f.uploaded === 'today' && !((doc.uploadedAt || 0) >= startOfToday)) return false;
+  if (f.uploaded === 'before' && !((doc.uploadedAt || 0) < startOfToday)) return false;
+  return true;
+}
+const activeFilterCount = (f) => (f.types.length ? 1 : 0) + ['size', 'chunks', 'uploaded'].filter(k => f[k] !== 'any').length;
+
+function FilterGroup({ label, children }) {
+  return (
+    <fieldset className="mb-4">
+      <legend className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-2">{label}</legend>
+      <div className="flex flex-wrap gap-1.5">{children}</div>
+    </fieldset>
+  );
+}
+function FilterChip({ on, onClick, children }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={on}
+      className={`px-2.5 py-1 rounded-full text-xs border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+        on ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+// Small panel that opens from the filter button. Choices only take effect on Apply.
+function FilterPanel({ types, value, onApply, onClose }) {
+  const [draft, setDraft] = useState(value);
+  const ref = useRef(null);
+  useEffect(() => {
+    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target) && !e.target.closest('[data-filter-button]')) onClose(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey, true); };
+  }, [onClose]);
+  const toggleType = (t) => setDraft(d => ({ ...d, types: d.types.includes(t) ? d.types.filter(x => x !== t) : [...d.types, t] }));
+  return (
+    <div ref={ref} role="dialog" aria-label="Filter documents"
+         className="absolute right-0 top-full mt-2 w-80 z-10 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl p-4 origin-top-right filter-pop">
+      <FilterGroup label="Type">
+        {types.map(t => <FilterChip key={t} on={draft.types.includes(t)} onClick={() => toggleType(t)}>{t.toUpperCase()}</FilterChip>)}
+      </FilterGroup>
+      <FilterGroup label="Size">
+        {SIZE_OPTIONS.map(([k, l]) => <FilterChip key={k} on={draft.size === k} onClick={() => setDraft(d => ({ ...d, size: k }))}>{l}</FilterChip>)}
+      </FilterGroup>
+      <FilterGroup label="Chunks">
+        {CHUNK_OPTIONS.map(([k, l]) => <FilterChip key={k} on={draft.chunks === k} onClick={() => setDraft(d => ({ ...d, chunks: k }))}>{l}</FilterChip>)}
+      </FilterGroup>
+      <FilterGroup label="Uploaded">
+        {UPLOADED_OPTIONS.map(([k, l]) => <FilterChip key={k} on={draft.uploaded === k} onClick={() => setDraft(d => ({ ...d, uploaded: k }))}>{l}</FilterChip>)}
+      </FilterGroup>
+      <div className="flex justify-end gap-2 pt-1">
+        <button type="button" onClick={() => setDraft(NO_FILTERS)}
+                className="px-3 py-1.5 text-sm font-medium text-gray-600 dark:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 focus:outline-none">
+          Reset
+        </button>
+        <button type="button" onClick={() => onApply(draft)}
+                className="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+          Apply
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Every indexed document, newest first. Checked documents are the ones answers come from.
+function DocumentsModal({ documents, selected, onToggle, onSetMany, onClose }) {
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [showFilter, setShowFilter] = useState(false);
+  const newestFirst = useMemo(() => [...documents].sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0)), [documents]);
+  const types = useMemo(() => [...new Set(documents.map(d => fileExt(d.name)).filter(Boolean))].sort(), [documents]);
+  const rows = newestFirst.filter(d => passesFilters(d, filters));
+  const nFilters = activeFilterCount(filters);
+  const allChecked = rows.length > 0 && rows.every(d => selected.has(d.id));
+  const someChecked = rows.some(d => selected.has(d.id));
+  const headRef = useRef(null);
+  useEffect(() => { if (headRef.current) headRef.current.indeterminate = someChecked && !allChecked; }, [someChecked, allChecked]);
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape' && !showFilter) onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showFilter, onClose]);
+  const th = 'px-3 py-2.5 text-left text-xs font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap';
+  const td = 'px-3 py-2.5 text-sm text-gray-600 dark:text-gray-300 whitespace-nowrap';
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4 modal-fade" onMouseDown={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="docs-title"
+           className="w-full max-w-4xl max-h-[85vh] flex flex-col bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-800 modal-pop"
+           onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between gap-4 px-6 pt-5 pb-4">
+          <h3 id="docs-title" className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+            Total documents enabled for search: {selected.size}
+          </h3>
+          <div className="flex items-center gap-1">
+            <div className="relative">
+              <button
+                type="button"
+                data-filter-button
+                onClick={() => setShowFilter(v => !v)}
+                aria-expanded={showFilter}
+                aria-label={nFilters ? `Filter documents (${nFilters} on)` : 'Filter documents'}
+                title="Filter documents"
+                className={`relative p-2 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  showFilter || nFilters ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+                }`}
+              >
+                <Filter className="w-[18px] h-[18px]" />
+                {nFilters > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white text-[10px] leading-4 text-center">{nFilters}</span>
+                )}
+              </button>
+              {showFilter && (
+                <FilterPanel
+                  types={types}
+                  value={filters}
+                  onApply={(f) => { setFilters(f); setShowFilter(false); }}
+                  onClose={() => setShowFilter(false)}
+                />
+              )}
+            </div>
+            <button type="button" onClick={onClose} aria-label="Close" className="p-2 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+              <X className="w-[18px] h-[18px]" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-auto mx-6 border border-gray-200 dark:border-gray-800 rounded-xl">
+          <table className="w-full border-collapse">
+            <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800 z-[1]">
+              <tr>
+                <th className={`${th} w-10`}>
+                  <input
+                    ref={headRef}
+                    type="checkbox"
+                    checked={allChecked}
+                    disabled={rows.length === 0}
+                    onChange={() => onSetMany(rows.map(d => d.id), !allChecked)}
+                    aria-label={allChecked ? 'Uncheck all shown documents' : 'Check all shown documents'}
+                    className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                  />
+                </th>
+                <th className={th}>Document name</th>
+                <th className={th}>Type</th>
+                <th className={`${th} text-right`}>Size</th>
+                <th className={`${th} text-right`}>Chunks</th>
+                <th className={th}>Uploaded</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(d => (
+                <tr key={d.id} onClick={() => onToggle(d.id)}
+                    className="border-t border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer">
+                  <td className={`${td} w-10`}>
+                    <input
+                      type="checkbox"
+                      checked={selected.has(d.id)}
+                      onChange={() => onToggle(d.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Search ${d.name}`}
+                      className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                  </td>
+                  <td className={`${td} max-w-[280px]`}>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <DocIcon name={d.name} className="w-4 h-4 text-gray-400 shrink-0" />
+                      <span className="truncate text-gray-900 dark:text-gray-100" title={d.name}>{d.name}</span>
+                    </span>
+                  </td>
+                  <td className={td}>{fileExt(d.name).toUpperCase() || '—'}</td>
+                  <td className={`${td} text-right tabular-nums`}>{formatSize(d.size)}</td>
+                  <td className={`${td} text-right tabular-nums`}>{d.chunks}</td>
+                  <td className={`${td} tabular-nums`}>{formatUploaded(d.uploadedAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {rows.length === 0 && (
+            <div className="py-10 text-center">
+              <p className="text-sm text-gray-500 dark:text-gray-400">No documents match these filters.</p>
+              <button type="button" onClick={() => setFilters(NO_FILTERS)} className="mt-2 text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline focus:outline-none">Clear filters</button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-4 px-6 py-4">
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            {nFilters ? `Showing ${rows.length} of ${documents.length}. ` : ''}Answers come only from checked documents.
+          </p>
+          <button type="button" onClick={onClose}
+                  className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [sessionId, setSessionId] = useState(null);
   const [documents, setDocuments] = useState([]);
@@ -1538,6 +1778,7 @@ export default function App() {
   const isTyping = pendingChats.has(activeChat.id);
   const [chatToDelete, setChatToDelete] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
+  const [showDocsTable, setShowDocsTable] = useState(false);
   const [highlightDoc, setHighlightDoc] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     try { return localStorage.getItem('sidebarHidden') !== '1'; } catch { return true; }
@@ -1718,7 +1959,7 @@ export default function App() {
         const ws = await apiJson('/workspace');
         if (ws.ok && ws.data.session_id) {
           setSessionId(ws.data.session_id);
-          const docs = (ws.data.documents || []).map(d => ({ id: d.doc_id, name: d.filename, chunks: d.chunks_count }));
+          const docs = (ws.data.documents || []).map(d => ({ id: d.doc_id, name: d.filename, chunks: d.chunks_count, size: d.size_bytes || 0, uploadedAt: d.created_at }));
           setDocuments(docs);
           setSelectedDocs(new Set(docs.map(d => d.id)));
           const restored = (ws.data.chats || []).map(c => ({
@@ -1934,7 +2175,7 @@ export default function App() {
       const finished = await pollJobs(data.session_id, (data.jobs || []).map(j => j.job_id));
       const newDocs = finished
         .filter(j => j.status === 'done' && j.doc)
-        .map(j => ({ id: j.doc.doc_id, name: j.doc.filename, chunks: j.doc.chunks_count }));
+        .map(j => ({ id: j.doc.doc_id, name: j.doc.filename, chunks: j.doc.chunks_count, size: j.doc.size_bytes || 0, uploadedAt: j.doc.created_at || Date.now() / 1000 }));
       finished.filter(j => j.status === 'failed').forEach(j => failed.push({ filename: j.filename, error: j.error }));
       setUploadProgress(100);
 
@@ -2239,6 +2480,20 @@ export default function App() {
           </div>
         );
       })()}
+
+      {showDocsTable && (
+        <DocumentsModal
+          documents={documents}
+          selected={selectedDocs}
+          onToggle={toggleDoc}
+          onSetMany={(ids, on) => setSelectedDocs(prev => {
+            const next = new Set(prev);
+            ids.forEach(id => (on ? next.add(id) : next.delete(id)));
+            return next;
+          })}
+          onClose={() => setShowDocsTable(false)}
+        />
+      )}
 
       {showSearch && (
         <DocSearch
@@ -2697,10 +2952,24 @@ export default function App() {
           <div className="h-14 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between px-6 shrink-0 bg-white dark:bg-gray-900">
             <div className="flex items-center gap-3">
               {selectedDocs.size > 0 ? (
-                <div className="flex items-center gap-1.5 px-2.5 py-1 bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-400 rounded-md text-xs font-medium border border-green-200 dark:border-green-800/50">
-                  <div className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse"></div>
+                <button
+                  type="button"
+                  onClick={() => setShowDocsTable(true)}
+                  title="See and choose the documents answers come from"
+                  className="px-3 py-1 bg-green-50 dark:bg-green-900/20 hover:bg-green-100 dark:hover:bg-green-900/40 text-green-700 dark:text-green-400 rounded-md text-sm font-normal border border-green-200 dark:border-green-800/50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+                >
                   {selectedDocs.size === 1 ? 'Active document' : 'Active documents'}: {selectedDocs.size}
-                </div>
+                </button>
+              ) : documents.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowDocsTable(true)}
+                  title="Choose documents to search"
+                  className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400 rounded-md text-xs font-medium border border-gray-200 dark:border-gray-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                >
+                  <div className="w-1.5 h-1.5 bg-gray-400 rounded-full"></div>
+                  General Mode
+                </button>
               ) : (
                 <div className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-md text-xs font-medium border border-gray-200 dark:border-gray-700">
                   <div className="w-1.5 h-1.5 bg-gray-400 rounded-full"></div>
