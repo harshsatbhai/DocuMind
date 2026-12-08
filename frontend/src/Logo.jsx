@@ -41,7 +41,7 @@ export default function Logo({ className = "w-10 h-10" }) {
       <g transform="translate(0.000 0.000) scale(1.0000)">
         <g transform="translate(60 60) scale(0.9) translate(-61 -60)">
           <path filter={`url(#${id}-lift)`} d="M37 29 H58 A31 31 0 0 1 58 91 H37 Q33 91 33 87 V33 Q33 29 37 29 Z" fill={`url(#${id}-page)`}/>
-          <rect x="43" y="51" width="33" height="7.5" rx="3.75" fill={`url(#${id}-hl)`}/><rect x="43" y="64.5" width="20" height="7.5" rx="3.75" fill="#B9C3DB"/>
+          <rect x="43.8" y="44.8" width="21" height="6.8" rx="3.4" fill="#B9C3DB"/><rect x="43.8" y="56.8" width="29" height="6.8" rx="3.4" fill={`url(#${id}-hl)`}/><rect x="43.8" y="69" width="16.5" height="6.8" rx="3.4" fill="#B9C3DB"/>
         </g>
       </g>
     </svg>

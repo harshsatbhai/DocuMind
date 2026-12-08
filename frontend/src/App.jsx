@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, User, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
 import { checkForUpdate, installUpdate, restartApp, DOWNLOAD_PAGE } from './updater';
@@ -1340,6 +1340,14 @@ export default function App() {
   const [showUninstall, setShowUninstall] = useState(false);
   // Launch screen: shown, then "leaving" (fades out while the home screen eases in), then gone.
   const [launchGone, setLaunchGone] = useState(false);
+  // "How to use" can be hidden to give the document list more room; the choice is remembered.
+  const [howToHidden, setHowToHidden] = useState(() => {
+    try { return localStorage.getItem('howToUseHidden') === '1'; } catch { return false; }
+  });
+  const toggleHowTo = () => setHowToHidden((h) => {
+    try { localStorage.setItem('howToUseHidden', h ? '0' : '1'); } catch { /* storage unavailable */ }
+    return !h;
+  });
   useEffect(() => {
     if (!engineReady) return undefined;
     const t = setTimeout(() => setLaunchGone(true), 650);
@@ -1398,6 +1406,12 @@ export default function App() {
 
   useEffect(() => {
     checkScroll();
+    // Recheck when the list's height changes, e.g. when "How to use" is hidden or shown.
+    const el = docListRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => checkScroll());
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [documents]);
 
   useEffect(() => {
@@ -2111,13 +2125,7 @@ export default function App() {
         
         <aside className="w-80 bg-gray-50 dark:bg-gray-950 flex flex-col px-6 pb-6 pt-2 shrink-0 transition-colors duration-200 relative z-20 outline-none">
 
-          <div className="flex items-center gap-3 mb-7 shrink-0">
-            <Logo className="w-10 h-10 drop-shadow-md" />
-            <div>
-              <h1 className="font-semibold text-gray-900 dark:text-white text-lg leading-tight tracking-tight">DocuMind</h1>
-              <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">Intelligent Document Search</p>
-            </div>
-          </div>
+          <h1 className="font-semibold text-gray-900 dark:text-white text-lg leading-tight tracking-tight mb-6 shrink-0">DocuMind</h1>
           
           <h2 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wider mb-4 shrink-0">DOCUMENTS</h2>
           
@@ -2241,8 +2249,22 @@ export default function App() {
           </div>
 
           <div className="pt-4 mt-1 border-t border-gray-200 dark:border-gray-800 shrink-0">
-            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wider mb-4">HOW TO USE</h3>
-            <ol className="space-y-4 text-sm text-gray-500 dark:text-gray-400">
+            <button
+              type="button"
+              onClick={toggleHowTo}
+              aria-expanded={!howToHidden}
+              aria-controls="how-to-use"
+              className="group/howto w-full flex items-center justify-between text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wider hover:text-gray-700 dark:hover:text-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
+            >
+              HOW TO USE
+              <span className="flex items-center gap-1 font-medium tracking-normal text-[11px] text-gray-400 dark:text-gray-500 group-hover/howto:text-gray-600 dark:group-hover/howto:text-gray-300">
+                {howToHidden ? 'Show' : 'Hide'}
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ${howToHidden ? '' : 'rotate-180'}`} />
+              </span>
+            </button>
+            <div id="how-to-use" className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${howToHidden ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`} inert={howToHidden ? '' : undefined}>
+            <div className="overflow-hidden">
+            <ol className="space-y-4 text-sm text-gray-500 dark:text-gray-400 pt-4">
               <li className="flex gap-3 items-start">
                 <span className="w-5 h-5 bg-gray-200 dark:bg-gray-800 rounded-full flex items-center justify-center text-[10px] font-bold text-gray-600 dark:text-gray-300 shrink-0">1</span>
                 <span>
@@ -2262,6 +2284,8 @@ export default function App() {
                 <span>Get LLM-generated responses</span>
               </li>
             </ol>
+            </div>
+            </div>
           </div>
         </aside>
 
@@ -2296,16 +2320,8 @@ export default function App() {
           <div className="flex-1 overflow-y-auto p-6 bg-gray-50/30 dark:bg-gray-900/50">
             <div className="max-w-4xl mx-auto w-full space-y-6">
               {messages.map((msg, idx) => (
-                <div key={msg.id || idx} className={`flex gap-4 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>
+                <div key={msg.id || idx} className={`flex ${msg.role === 'user' ? 'justify-end' : ''}`}>
                   
-                  {msg.role === 'user' ? (
-                    <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 bg-blue-600 text-white">
-                      <User className="w-4 h-4" />
-                    </div>
-                  ) : (
-                    <Logo className="w-8 h-8 shrink-0" />
-                  )}
-
                   <div className={`max-w-[80%] flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
                     
                     {editingMsgId === msg.id ? (
@@ -2366,8 +2382,7 @@ export default function App() {
               ))}
               
               {isTyping && (
-                <div className="flex gap-4">
-                  <Logo className="w-8 h-8 shrink-0" />
+                <div className="flex">
                   <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-5 py-4 rounded-2xl rounded-tl-sm shadow-sm flex gap-1 items-center">
                     <div className="w-2 h-2 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce"></div>
                     <div className="w-2 h-2 bg-gray-400 dark:bg-gray-500 rounded-full animate-bounce [animation-delay:0.2s]"></div>
