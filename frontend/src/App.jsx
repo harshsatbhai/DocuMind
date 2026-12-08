@@ -2259,7 +2259,7 @@ export default function App() {
               HOW TO USE
               <span className="flex items-center gap-1 font-medium tracking-normal text-[11px] text-gray-400 dark:text-gray-500 group-hover/howto:text-gray-600 dark:group-hover/howto:text-gray-300">
                 {howToHidden ? 'Show' : 'Hide'}
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ${howToHidden ? '' : 'rotate-180'}`} />
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-300 ${howToHidden ? 'rotate-180' : ''}`} />
               </span>
             </button>
             <div id="how-to-use" className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${howToHidden ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`} inert={howToHidden ? '' : undefined}>
