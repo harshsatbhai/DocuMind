@@ -35,9 +35,11 @@ def _exit_when_parent_closes():
         pass
     # DocuMind closed: free the memory of the models it kept loaded in Ollama.
     try:
-        from backend import ai, appdata
+        from backend import ai, appdata, ollama_setup
         if appdata.load_settings().get("provider") == "ollama":
-            ai.release_models()
+            ai.release_models()          # also puts Ollama back as it was (ollama_setup.restore)
+        else:
+            ollama_setup.restore()       # switched to online AI meanwhile: still put Ollama back
     except Exception:
         pass
     os._exit(0)
@@ -48,10 +50,18 @@ def main():
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--no-stdin-watch", action="store_true", help="for running from a terminal")
+    parser.add_argument("--put-back-ollama", default=None,
+                        help="internal: after DocuMind quits, start the user's Ollama again as it was")
     args = parser.parse_args()
 
     if args.data_dir:
         os.environ["DOCUMIND_DATA_DIR"] = args.data_dir
+    if args.put_back_ollama:
+        # A short helper started when DocuMind quits: it outlives the app, waits for DocuMind's Ollama
+        # server to stop, then starts the user's Ollama the way they had it.
+        from backend import ollama_setup
+        ollama_setup.put_back_after_quit(args.put_back_ollama)
+        return
     os.environ["DOCUMIND_TOKEN"] = secrets.token_urlsafe(32)
     # The desktop app always uses local SQLite. Set (not remove) the variable, so a .env file with
     # a Postgres DATABASE_URL can't switch it back: load_dotenv never overrides existing variables.

@@ -100,6 +100,8 @@ def clean_llm_response(text: str) -> str:
 def shutdown():
     if appdata.load_settings().get("provider") == "ollama":
         ai.release_models()
+    else:
+        ollama_setup.restore()
 
 
 @app.on_event("startup")
@@ -341,11 +343,17 @@ async def ollama_load_chosen():
     _desktop_only()
     s = appdata.load_settings()
     chosen = ollama_setup.chosen_models()
-    if s.get("provider") != "ollama" or not chosen:
-        return {"loaded": [], "first_time": not chosen}
+    if s.get("provider") != "ollama":
+        return {"loaded": []}
+    if not chosen:
+        if ollama_setup.find_ollama():
+            await run_in_threadpool(ollama_setup.start, _ollama_url())   # allow 3 models from the start
+        return {"loaded": [], "first_time": True}
     url = _ollama_url()
-    if not await run_in_threadpool(ollama_setup.version, url):
-        return {"loaded": [], "running": False}
+    # Three models stay loaded together: start Ollama, or restart it, so it allows that many.
+    started = await run_in_threadpool(ollama_setup.start, url)
+    if not started.get("ok"):
+        return {"loaded": [], "running": False, "message": started.get("message")}
     try:
         have = await run_in_threadpool(ollama_setup.installed, url)
     except httpx.HTTPError:

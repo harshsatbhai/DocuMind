@@ -85,32 +85,255 @@ def version(url: str):
     return None
 
 
+# DocuMind keeps an LLM, a vision model and an embedding model loaded together, so Ollama must allow
+# at least this many models in memory. The Ollama app on a Mac starts its server with a limit of 1,
+# so DocuMind runs Ollama's server itself (with the limit set) while it is open, and puts things back
+# as they were when it quits.
+MODELS_LIMIT = 3
+
+
+def _server_binary(path: Path):
+    """The `ollama` command inside an install (the Mac app bundle, the Windows folder)."""
+    if SYSTEM == "Darwin" and path.suffix == ".app":
+        inner = path / "Contents" / "Resources" / "ollama"
+        return inner if inner.exists() else None
+    if SYSTEM == "Windows" and path.name == "ollama app.exe":
+        inner = path.with_name("ollama.exe")
+        return inner if inner.exists() else None
+    return path
+
+
+def _restore_file() -> Path:
+    from .appdata import data_dir
+    return data_dir() / "ollama_restore.json"
+
+
+def _quiet(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _serve_pids() -> list:
+    """Process ids of running `ollama serve` servers (Mac and Linux)."""
+    r = _quiet(["pgrep", "-f", "ollama serve"])
+    return [int(p) for p in (r.stdout.split() if r and r.returncode == 0 else []) if p.isdigit()]
+
+
+def _app_running() -> bool:
+    """Is the Ollama desktop app (menu bar / tray app) running?"""
+    if SYSTEM == "Darwin":
+        r = _quiet(["pgrep", "-x", "Ollama"])
+        return bool(r and r.returncode == 0)
+    if SYSTEM == "Windows":
+        r = _quiet(["tasklist", "/FI", "IMAGENAME eq ollama app.exe", "/NH"])
+        return bool(r and "ollama app.exe" in r.stdout.lower())
+    return False
+
+
+def server_limit():
+    """How many models the running Ollama server may keep loaded: a number, or None when it uses
+    Ollama's own default (several models) or the setting can't be read (e.g. a system service)."""
+    import re
+    if SYSTEM == "Windows":
+        value = os.environ.get("OLLAMA_MAX_LOADED_MODELS")   # the tray app reads the user's environment
+        return int(value) if value and value.strip().isdigit() else None
+    for pid in _serve_pids():
+        env = ""
+        if SYSTEM == "Darwin":
+            r = _quiet(["ps", "eww", "-o", "command=", "-p", str(pid)])
+            env = r.stdout if r else ""
+        else:
+            try:
+                env = Path(f"/proc/{pid}/environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+            except OSError:
+                continue
+        m = re.search(r"OLLAMA_MAX_LOADED_MODELS=(\d+)", env)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _stop_ollama():
+    """Stop the Ollama app and its server (only this user's processes)."""
+    if SYSTEM == "Windows":
+        _quiet(["taskkill", "/F", "/IM", "ollama app.exe"])
+        _quiet(["taskkill", "/F", "/IM", "ollama.exe"])
+    else:
+        if SYSTEM == "Darwin":
+            _quiet(["pkill", "-x", "Ollama"])
+        _quiet(["pkill", "-f", "ollama serve"])
+
+
+def _wait(url: str, running: bool, seconds: float) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if bool(version(url)) == running:
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _start_server(url: str, path: Path, wait_seconds: float):
+    """Run `ollama serve` with the models limit set. Returns its process id, or an error message."""
+    binary = _server_binary(path)
+    if not binary:
+        return None, "Couldn't find Ollama's server inside the Ollama app."
+    env = {**os.environ, "OLLAMA_MAX_LOADED_MODELS": str(MODELS_LIMIT)}
+    from .appdata import data_dir
+    try:
+        log = open(data_dir() / "ollama-server.log", "ab")
+        if SYSTEM == "Windows":
+            flags = 0x00000008 | 0x00000200 | 0x08000000  # detached, own process group, no window
+            proc = subprocess.Popen([str(binary), "serve"], env=env, creationflags=flags,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        else:
+            proc = subprocess.Popen([str(binary), "serve"], env=env, start_new_session=True,
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    except OSError as e:
+        return None, f"Couldn't start Ollama: {e}"
+    if not _wait(url, True, wait_seconds):
+        return None, "Ollama didn't start. Open the Ollama app yourself, then try again."
+    return proc.pid, None
+
+
+def _remember_restore(pid, before: dict):
+    """Note the server DocuMind started and how Ollama was before (app / own server and its limit /
+    not running), so quitting can put it back, even after a crash."""
+    try:
+        _restore_file().write_text(json.dumps({"pid": pid, "before": before}))
+    except OSError:
+        pass
+
+
+def _put_back(url: str, path, before: dict):
+    """Start Ollama again the way the user had it: the Ollama app (with its own limit), or their own
+    `ollama serve` with the limit it had. Not running before: leave it stopped."""
+    kind = before.get("kind")
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    win_flags = 0x00000008 | 0x00000200 | 0x08000000      # detached, own process group, no window
+    try:
+        if kind == "app" and path:
+            if SYSTEM == "Darwin" and path.suffix == ".app":
+                subprocess.Popen(["open", "-g", "-a", str(path)], **quiet)   # -g: in the background
+            elif SYSTEM == "Windows":
+                app = path if path.name == "ollama app.exe" else path.with_name("ollama app.exe")
+                subprocess.Popen([str(app)], creationflags=win_flags, **quiet)
+        elif kind == "serve" and path:
+            binary = _server_binary(path)
+            if binary:
+                env = dict(os.environ)
+                env.pop("OLLAMA_MAX_LOADED_MODELS", None)
+                if before.get("limit") is not None:
+                    env["OLLAMA_MAX_LOADED_MODELS"] = str(before["limit"])
+                if SYSTEM == "Windows":
+                    subprocess.Popen([str(binary), "serve"], env=env, creationflags=win_flags, **quiet)
+                else:
+                    subprocess.Popen([str(binary), "serve"], env=env, start_new_session=True, **quiet)
+    except OSError:
+        pass
+
+
+_start_lock = threading.Lock()
+
+
 def start(url: str, wait_seconds: float = 20) -> dict:
-    """Open Ollama (the app on Mac and Windows, `ollama serve` otherwise) and wait until it answers."""
-    if version(url):
-        return {"ok": True}
+    with _start_lock:        # the app opening and "Start Ollama" at once must not start two servers
+        return _start(url, wait_seconds)
+
+
+def _start(url: str, wait_seconds: float = 20) -> dict:
+    """Make sure Ollama is running and allows MODELS_LIMIT models in memory. Starts Ollama's server
+    (with the limit) if it isn't running; restarts it if it is running with a lower limit (the Mac
+    app's default is 1). A limit that is already high enough, or can't be read, is left alone."""
     path = find_ollama()
-    if not path:
-        return {"ok": False, "message": "Ollama isn't installed yet."}
+    running = bool(version(url))
+    if running:
+        limit = server_limit()
+        if limit is None or limit == 0 or limit >= MODELS_LIMIT:
+            return {"ok": True, "limit": limit, "restarted": False}
+        if not path:
+            return {"ok": True, "limit": limit, "restarted": False,
+                    "message": f"Ollama keeps only {limit} model(s) loaded at a time."}
+        reopen_app = _app_running()
+        before = {"kind": "app" if reopen_app else "serve", "limit": limit}
+        _stop_ollama()
+        if not _wait(url, False, 10):
+            # e.g. a system service this user can't restart: carry on with its limit
+            return {"ok": True, "limit": limit, "restarted": False,
+                    "message": f"Ollama keeps only {limit} model(s) loaded at a time and couldn't be restarted."}
+    else:
+        if not path:
+            return {"ok": False, "message": "Ollama isn't installed yet."}
+        reopen_app = False
+        before = {"kind": "none", "limit": None}
+    pid, error = _start_server(url, path, wait_seconds)
+    if error:
+        if running:
+            _put_back(url, path, before)   # put the user's Ollama back as it was
+        return {"ok": False, "message": error}
+    _remember_restore(pid, before)
+    return {"ok": True, "limit": MODELS_LIMIT, "restarted": running}
+
+
+def restore(url: str = None):
+    """DocuMind is quitting: stop the Ollama server it started and put Ollama back exactly as the user
+    had it (the app, their own server with its limit, or not running). Nothing to do if DocuMind
+    didn't start or restart Ollama."""
+    try:
+        info = json.loads(_restore_file().read_text())
+    except (OSError, ValueError):
+        return
+    try:
+        _restore_file().unlink()
+    except OSError:
+        pass
+    pid = info.get("pid")
+    if pid:
+        try:
+            if SYSTEM == "Windows":
+                _quiet(["taskkill", "/F", "/PID", str(pid)])
+            else:
+                import signal
+                os.kill(int(pid), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+    before = info.get("before") or {"kind": "app" if info.get("reopen_app") else "none"}
+    if before.get("kind") in ("app", "serve"):
+        # DocuMind is closing and is stopped shortly after this; a small helper outlives it, waits for
+        # the server to stop (the port must be free) and starts the user's Ollama again.
+        _spawn_put_back(url or "http://localhost:11434", before)
+
+
+def _spawn_put_back(url: str, before: dict):
+    import sys
+    payload = json.dumps({"url": url, "before": before})
+    if getattr(sys, "frozen", False):          # the packaged engine
+        cmd = [sys.executable, "--put-back-ollama", payload]
+    else:                                       # running from source
+        script = Path(__file__).resolve().parent.parent / "desktop_backend.py"
+        cmd = [sys.executable, str(script), "--put-back-ollama", payload]
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
-        if SYSTEM == "Darwin" and path.suffix == ".app":
-            subprocess.Popen(["open", "-a", str(path)], **quiet)
-        elif SYSTEM == "Windows":
-            flags = 0x00000008 | 0x00000200 | 0x08000000  # detached, own process group, no window
-            cmd = [str(path)] if path.name == "ollama app.exe" else [str(path), "serve"]
-            subprocess.Popen(cmd, creationflags=flags, **quiet)
+        if SYSTEM == "Windows":
+            subprocess.Popen(cmd, creationflags=0x00000008 | 0x00000200 | 0x08000000, **quiet)
         else:
-            # its own session, so it keeps running after DocuMind closes
-            subprocess.Popen([str(path), "serve"], start_new_session=True, **quiet)
-    except OSError as e:
-        return {"ok": False, "message": f"Couldn't start Ollama: {e}"}
-    deadline = time.time() + wait_seconds
-    while time.time() < deadline:
-        if version(url):
-            return {"ok": True}
-        time.sleep(0.5)
-    return {"ok": False, "message": "Ollama didn't start. Open the Ollama app yourself, then try again."}
+            subprocess.Popen(cmd, start_new_session=True, **quiet)
+    except OSError:
+        _put_back(url, find_ollama(), before)    # couldn't start the helper: try right away
+
+
+def put_back_after_quit(payload: str):
+    """The helper's job: wait until DocuMind's Ollama server has stopped, then put the user's back."""
+    try:
+        info = json.loads(payload)
+    except ValueError:
+        return
+    url = info.get("url") or "http://localhost:11434"
+    _wait(url, False, 15)
+    time.sleep(0.5)
+    _put_back(url, find_ollama(), info.get("before") or {})
 
 
 def models_dir() -> Path:
@@ -417,6 +640,7 @@ def release_kept(url: str):
             pass
     with _kept_lock:
         _save_kept(set())
+    restore(url)
 
 
 def load(url: str, model: str, category: str, context: int) -> None:
