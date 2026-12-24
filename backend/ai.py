@@ -167,6 +167,42 @@ def _prefix(cfg, texts, kind):
     return [tag + t for t in texts] if tag else texts
 
 
+def _ollama_embed(cfg, batch: list[str], attempts=None) -> list[list[float]]:
+    """Ollama's own embed API: unlike its OpenAI-style one, it honours keep_alive."""
+    body = {"model": cfg["embed_model"], "input": batch, "keep_alive": OLLAMA_KEEP_ALIVE, "truncate": True}
+    _used_models.add(cfg["embed_model"])
+    tries = attempts or cfg["attempts"]
+    for n in range(tries):
+        try:
+            r = httpx.post(f"{cfg['url']}/api/embed", json=body, timeout=600)
+        except httpx.ConnectError as e:
+            raise AIError(f"Can't reach Ollama at {cfg['url']}. Is the Ollama app running?") from e
+        except httpx.TimeoutException as e:
+            if n + 1 < tries:
+                continue
+            raise AIError("Ollama took too long to embed the text.") from e
+        if r.status_code == 404:
+            raise AIError(f"The embedding model {cfg['embed_model']} isn't downloaded in Ollama yet.")
+        if r.status_code >= 400:
+            if n + 1 < tries:
+                time.sleep(1)
+                continue
+            raise AIError(f"Ollama couldn't embed the text: {r.text[:200]}")
+        return r.json().get("embeddings") or []
+    return []
+
+
+def release_models(url: str = None):
+    """Free the memory of every model DocuMind loaded (called when DocuMind quits)."""
+    base = (url or load_settings().get("ollama_url") or "http://localhost:11434").rstrip("/")
+    from . import ollama_setup
+    for model in list(_used_models | ollama_setup.loaded_by_documind):
+        try:
+            ollama_setup.unload(base, model)
+        except Exception:
+            pass
+
+
 def embed(texts: list[str], kind: str = "passage", progress=None, settings=None, attempts=None) -> list[list[float]]:
     """Embed texts ("passage" for document chunks, "query" for questions)."""
     cfg = _config(settings)
@@ -179,6 +215,13 @@ def embed(texts: list[str], kind: str = "passage", progress=None, settings=None,
     lock = threading.Lock()
 
     def run(i):
+        if cfg["provider"] == "ollama":
+            results[i] = _ollama_embed(cfg, batches[i], attempts)
+            with lock:
+                done[0] += len(batches[i])
+                if progress:
+                    progress("embedding", done[0], len(texts))
+            return
         kwargs = {"model": cfg["embed_model"], "input": batches[i], "encoding_format": "float"}
         if cfg["extra"]:
             kwargs["extra_body"] = {"input_type": kind, "modality": "text", "truncate": "END"}
@@ -201,7 +244,15 @@ def embed(texts: list[str], kind: str = "passage", progress=None, settings=None,
 _NO_THINK_SWITCH: set = set()   # Ollama models that reject "think" (e.g. Llama): don't send it again
 
 
+# Ollama frees a model 5 minutes after its last request unless told otherwise, and each request
+# resets that timer. -1 keeps the model in memory until DocuMind unloads it (when it quits).
+OLLAMA_KEEP_ALIVE = -1
+_used_models: set = set()     # models DocuMind put in memory, released on quit (release_models)
+
+
 def _post_chat(cfg, body: dict):
+    body.setdefault("keep_alive", OLLAMA_KEEP_ALIVE)
+    _used_models.add(body["model"])
     """POST to Ollama's /api/chat with thinking off, leaving it out for models that don't support it."""
     if body["model"] in _NO_THINK_SWITCH:
         body.pop("think", None)
@@ -217,8 +268,6 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
     """Ollama's own chat API, so the context window (num_ctx) can be set on every request.
     Its OpenAI-compatible API can't, and Ollama's small default window silently cuts the
     document excerpts out of long prompts. Everything stays on this computer (localhost)."""
-    if cfg.get("vision_model") and cfg["vision_model"] != cfg["chat_model"]:
-        _make_room(cfg, cfg["chat_model"], cfg["context"], cfg["vision_model"], VISION_CONTEXT)
     body = {
         "model": cfg["chat_model"],
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
@@ -280,14 +329,12 @@ def chat(system_prompt: str, user_prompt: str, settings=None) -> str:
 # ---------------------------------------------------------------------------
 # Image model (Ollama only): photos without text
 # ---------------------------------------------------------------------------
-# Memory is the limit on most laptops, so DocuMind runs one big model at a time. Before the image
-# model starts, the chat model is unloaded from memory if the two don't fit together (and the
-# other way round), using Ollama's keep_alive=0. Requests to the image model are made one at a
-# time, so indexing several photos never loads it twice.
+# The LLM, the image model and the embedding model stay in memory together while DocuMind runs
+# (keep_alive -1 on every request; see OLLAMA_KEEP_ALIVE). Requests to the image model are made
+# one at a time, so indexing several photos never loads it twice.
 # tokens: up to 3 photos (~800 each) + question + excerpts. 8 GB computers: 1 photo and a 4K window,
 # so the image model fits in the memory left next to the system (about 4.4 GB).
 VISION_CONTEXT = 4096 if appdata.LOW_MEMORY else 8192
-VISION_KEEP_ALIVE = "2m"       # stay loaded between photos of one upload, then free the memory
 _vision_lock = threading.Lock()
 
 # Approximate memory use (GB): 4-bit weights, cache per 1K tokens of context.
@@ -403,11 +450,7 @@ def _ollama_vision(cfg, messages, num_predict: int) -> str:
     body = {"model": model, "messages": messages, "stream": False, "think": False,
             "options": {"temperature": 0.1, "num_ctx": cfg["context"] if same else VISION_CONTEXT,
                         "num_predict": num_predict}}
-    if not same:
-        body["keep_alive"] = VISION_KEEP_ALIVE
     with _vision_lock:
-        if not same:
-            _make_room(cfg, model, VISION_CONTEXT, cfg["chat_model"], cfg["context"])
         try:
             response = _post_chat(cfg, body)
         except httpx.ConnectError as e:

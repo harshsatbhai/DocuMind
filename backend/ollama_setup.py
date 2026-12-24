@@ -357,7 +357,8 @@ def capabilities(url: str, model: str) -> list:
     return []
 
 
-LOAD_KEEP_ALIVE = "10m"   # a model loaded from Settings stays in memory this long when unused
+LOAD_KEEP_ALIVE = -1      # loaded models stay in memory until DocuMind unloads them (on quit)
+loaded_by_documind: set = set()
 
 
 def load(url: str, model: str, category: str, context: int) -> None:
@@ -369,6 +370,8 @@ def load(url: str, model: str, category: str, context: int) -> None:
         # the same window DocuMind uses for answers, or Ollama would load the model again later
         r = httpx.post(f"{base}/api/generate", json={"model": model, "keep_alive": LOAD_KEEP_ALIVE,
                                                      "options": {"num_ctx": int(context)}}, timeout=300)
+    if r.status_code < 400:
+        loaded_by_documind.add(model)
     if r.status_code == 404:
         raise RuntimeError(f"{model} isn't downloaded yet. Download it first.")
     if r.status_code >= 400:
@@ -384,6 +387,58 @@ def unload(url: str, model: str) -> None:
     r = httpx.post(f"{base}/api/generate", json={"model": model, "keep_alive": 0}, timeout=30)
     if r.status_code >= 400:   # embedding models don't generate text: unload through /api/embed
         httpx.post(f"{base}/api/embed", json={"model": model, "input": [], "keep_alive": 0}, timeout=30)
+
+
+_caps_cache: dict = {}
+
+
+def jobs_of(url: str, model: str) -> set:
+    """The jobs a model does for DocuMind: {"llm", "vision", "embedding"}. Models on DocuMind's list
+    (and ones the user added) use their listed role: a vision model like qwen3-vl only reads images,
+    even though Ollama says it can also write text. Other models: Ollama's capabilities."""
+    entry = models_list.find(model)
+    if entry:
+        if entry["category"] == "embedding":
+            return {"embedding"}
+        if entry["category"] == "vision":
+            return {"vision"}
+        return {"llm", "vision"} if entry.get("vision") else {"llm"}
+    if model not in _caps_cache:
+        _caps_cache[model] = capabilities(url, model)
+    caps = _caps_cache[model]
+    out = set()
+    if "embedding" in caps:
+        out.add("embedding")
+    if "completion" in caps:
+        out.add("llm")
+    if "vision" in caps:
+        out.add("vision")
+    return out
+
+
+def unload_replaced(url: str, model: str) -> list:
+    """Keep one model per job (LLM, vision, embedding) in memory. After `model` is loaded, unload any
+    other loaded model that shares a job with it and whose every job another loaded model now does.
+    A model still needed for one of its jobs stays (e.g. Qwen 3.5 reading images for a new LLM)."""
+    mine = jobs_of(url, model)
+    removed = []
+    if not mine:
+        return removed
+    current = {m["model"]: jobs_of(url, m["model"]) for m in loaded(url)}
+    current.setdefault(model, mine)
+    for other in [m for m in current if not same_model(m, model)]:
+        theirs = current.get(other) or set()
+        if not theirs or not (theirs & mine):
+            continue
+        others = set().union(*[j for m, j in current.items() if m != other]) if len(current) > 1 else set()
+        if theirs <= others:
+            try:
+                unload(url, other)
+                removed.append(other)
+                current.pop(other, None)
+            except httpx.HTTPError:
+                pass
+    return removed
 
 
 def installed_sizes(url: str) -> dict:

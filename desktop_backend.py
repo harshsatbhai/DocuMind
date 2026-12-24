@@ -27,8 +27,17 @@ def _free_port() -> int:
 
 def _exit_when_parent_closes():
     try:
-        while sys.stdin.read(1):
-            pass
+        while True:
+            ch = sys.stdin.read(1)
+            if not ch or ch == "q":      # the app closed, or asked the engine to quit
+                break
+    except Exception:
+        pass
+    # DocuMind closed: free the memory of the models it kept loaded in Ollama.
+    try:
+        from backend import ai, appdata
+        if appdata.load_settings().get("provider") == "ollama":
+            ai.release_models()
     except Exception:
         pass
     os._exit(0)

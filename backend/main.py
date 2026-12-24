@@ -94,6 +94,12 @@ def clean_llm_response(text: str) -> str:
     text = re.sub(r"\x00(\d+)\x00", lambda m: protected[int(m.group(1))], text)
     return text.strip()
 
+@app.on_event("shutdown")
+def shutdown():
+    if appdata.load_settings().get("provider") == "ollama":
+        ai.release_models()
+
+
 @app.on_event("startup")
 def startup():
     print(limits.describe())
@@ -308,13 +314,53 @@ def ollama_remove_model(model: str, category: str):
 @app.post("/ollama/load")
 async def ollama_load(body: LoadIn):
     _desktop_only()
+    model = _check_model(body.model)
+    url = _ollama_url()
+    settings = appdata.load_settings()
+    context = body.context
+    # The window must match what answers use, or Ollama loads the model a second time later.
+    if body.category == "vision" and not ollama_setup.same_model(model, settings.get("ollama_chat_model", "")):
+        context = ai.VISION_CONTEXT
     try:
-        await run_in_threadpool(ollama_setup.load, _ollama_url(), _check_model(body.model), body.category, body.context)
+        await run_in_threadpool(ollama_setup.load, url, model, body.category, context)
+        replaced = await run_in_threadpool(ollama_setup.unload_replaced, url, model)
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except httpx.HTTPError:
         raise HTTPException(status_code=503, detail="Can't reach Ollama. Is it running?")
-    return {"loaded": True}
+    return {"loaded": True, "replaced": replaced}
+
+
+@app.post("/ollama/load-saved")
+async def ollama_load_saved():
+    """Put the saved LLM, image model and embedding model in memory together (at app start)."""
+    _desktop_only()
+    s = appdata.load_settings()
+    if s.get("provider") != "ollama":
+        return {"loaded": []}
+    url = _ollama_url()
+    if not await run_in_threadpool(ollama_setup.version, url):
+        return {"loaded": [], "running": False}
+    try:
+        have = await run_in_threadpool(ollama_setup.installed, url)
+    except httpx.HTTPError:
+        return {"loaded": [], "running": False}
+    chat = s.get("ollama_chat_model", "")
+    vision = s.get("ollama_vision_model", "same")
+    wanted = [(chat, "llm", int(s.get("ollama_context") or 8192)),
+              (s.get("ollama_embed_model", ""), "embedding", 0)]
+    if vision not in ("same", "off", "") and not ollama_setup.same_model(vision, chat):
+        wanted.insert(1, (vision, "vision", ai.VISION_CONTEXT))
+    done, problems = [], []
+    for model, category, ctx in wanted:
+        if not model or not any(ollama_setup.same_model(m, model) for m in have):
+            continue
+        try:
+            await run_in_threadpool(ollama_setup.load, url, model, category, ctx or 8192)
+            done.append(model)
+        except (RuntimeError, httpx.HTTPError) as e:
+            problems.append(f"{model}: {e}")
+    return {"loaded": done, "problems": problems, "running": True}
 
 @app.post("/ollama/unload")
 async def ollama_unload(body: LoadIn):
@@ -731,9 +777,6 @@ def view_file(session_id: str, doc_id: str):
     return Response(content=data, media_type=_IMAGE_TYPES.get(ext, "application/octet-stream"))
 
 
-_caps_cache: dict = {}
-
-
 @app.get("/ai/ready")
 def ai_ready():
     """Whether the AI can answer right now. Offline: Ollama is running and an LLM, a model that reads
@@ -751,15 +794,8 @@ def ai_ready():
         in_memory = []
     have = {"llm": False, "vision": False, "embedding": False}
     for model in in_memory:
-        if model not in _caps_cache:
-            _caps_cache[model] = ollama_setup.capabilities(url, model)
-        caps = _caps_cache[model]
-        if "embedding" in caps:
-            have["embedding"] = True
-        if "completion" in caps:
-            have["llm"] = True
-        if "vision" in caps:
-            have["vision"] = True
+        for job in ollama_setup.jobs_of(url, model):
+            have[job] = True
     labels = {"llm": "an LLM", "vision": "a vision model", "embedding": "an embedding model"}
     missing = [f"{labels[k]} loaded" for k, ok in have.items() if not ok]
     return {"ready": not missing, "missing": missing}

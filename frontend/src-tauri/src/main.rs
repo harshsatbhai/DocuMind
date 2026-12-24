@@ -60,9 +60,11 @@ fn open_link(url: String) -> Result<(), String> {
 #[tauri::command]
 async fn stop_backend(state: tauri::State<'_, Backend>) -> Result<(), String> {
     let child = state.child.lock().unwrap().take();
-    if let Some(child) = child {
+    if let Some(mut child) = child {
+        let _ = child.write(b"q");   // quit by itself first: frees the models it kept loaded
+        tokio::time::sleep(Duration::from_millis(600)).await;
         let _ = child.kill();
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
     }
     Ok(())
 }
@@ -248,7 +250,12 @@ fn main() {
         .expect("error while building DocuMind")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                if let Some(child) = app.state::<Backend>().child.lock().unwrap().take() {
+                if let Some(mut child) = app.state::<Backend>().child.lock().unwrap().take() {
+                    // Ask the engine to quit by itself first, so it can free the AI models it
+                    // kept loaded in Ollama; then make sure it's gone.
+                    if child.write(b"q").is_ok() {
+                        std::thread::sleep(Duration::from_millis(600));
+                    }
                     let _ = child.kill();
                 }
             }
