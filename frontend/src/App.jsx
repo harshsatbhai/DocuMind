@@ -19,6 +19,8 @@ const ACCEPTED_FILE_TYPES = [
   '.ex', '.exs', '.hs', '.sol', '.proto', '.ps1', '.sh', '.bash', '.zsh', '.sql', '.css', '.scss',
   // config and logs
   '.json', '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.xml', '.properties', '.log',
+  // ZIP: a folder, project or codebase; every readable file inside is indexed
+  '.zip',
 ].join(',');
 
 // Upload limits. The backend sends its real values from GET /limits; these are the fallback.
@@ -1327,19 +1329,80 @@ function answerLines(html) {
   return out;
 }
 
-// An answer as plain text. A new answer appears line by line; follow() keeps the newest line in view.
+// Answers appear word by word, each word fading in quickly, like ChatGPT. The pace adapts so a
+// long answer still finishes in a few seconds.
+const WORD_MS = 28;            // between words in a short answer
+const REVEAL_MAX_MS = 4500;    // a long answer still appears within this
+const wordStep = (n) => Math.min(WORD_MS, REVEAL_MAX_MS / Math.max(1, n));
+
+// Wrap each word of an HTML fragment in a span with its own animation delay (tags are kept).
+function wrapWords(html, start, step) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  let i = start;
+  const walk = (node) => {
+    [...node.childNodes].forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const parts = child.textContent.split(/(\s+)/);
+        if (parts.length === 1 && !parts[0]) return;
+        const frag = document.createDocumentFragment();
+        parts.forEach((part) => {
+          if (!part) return;
+          if (/^\s+$/.test(part)) { frag.appendChild(document.createTextNode(part)); return; }
+          const span = document.createElement('span');
+          span.className = 'answer-word';
+          span.dataset.w = String(i);
+          span.style.animationDelay = `${Math.round(i * step)}ms`;
+          span.textContent = part;
+          frag.appendChild(span);
+          i += 1;
+        });
+        child.replaceWith(frag);
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        walk(child);
+      }
+    });
+  };
+  walk(tpl.content);
+  return { html: tpl.innerHTML, next: i };
+}
+
+const countWords = (html) => (String(html || '').replace(/<[^>]+>/g, ' ').match(/\S+/g) || []).length;
+
+// An answer as plain text. A new answer appears word by word; follow() keeps the newest words in view.
 function AnswerText({ html, animate, follow }) {
   const lines = useMemo(() => answerLines(html), [html]);
-  const step = Math.min(130, 3200 / Math.max(1, lines.length));
+  const ref = useRef(null);
+  const shown = useMemo(() => {
+    if (!animate) return lines;
+    const step = wordStep(countWords(html));
+    let n = 0;
+    return lines.map((l) => {
+      if (l.gap) return l;
+      const w = wrapWords(l.html, n, step);
+      n = w.next;
+      return { html: w.html };
+    });
+  }, [lines, animate, html]);
+  // While words appear, keep the newest one in view (unless the user scrolled up).
+  useEffect(() => {
+    if (!animate || !follow) return undefined;
+    const total = countWords(html);
+    const step = wordStep(total);
+    const t0 = performance.now();
+    const timer = setInterval(() => {
+      const at = Math.min(total - 1, Math.floor((performance.now() - t0) / step));
+      const el = ref.current?.querySelector(`[data-w="${at}"]`);
+      if (el) follow(el);
+      if (at >= total - 1) clearInterval(timer);
+    }, 120);
+    return () => clearInterval(timer);
+  }, [animate, html]);
   return (
-    <div className="chat-answer w-full text-[15px] leading-7 text-gray-800 dark:text-gray-200 [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:mt-1 [&_h3]:mb-1 [&_h4]:text-base [&_h4]:font-semibold [&_h4]:mt-1">
-      {lines.map((l, i) => (l.gap
+    <div ref={ref} className="chat-answer w-full text-[15px] leading-7 text-gray-800 dark:text-gray-200 [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:mt-1 [&_h3]:mb-1 [&_h4]:text-base [&_h4]:font-semibold [&_h4]:mt-1">
+      {shown.map((l, i) => (l.gap
         ? <div key={i} className="h-3" aria-hidden="true" />
-        : <div key={i}
-               className={animate ? 'answer-line' : undefined}
-               style={animate ? { animationDelay: `${Math.round(i * step)}ms` } : undefined}
-               onAnimationStart={animate && follow ? (e) => follow(e.currentTarget) : undefined}
-               dangerouslySetInnerHTML={{ __html: l.html }} />))}
+        : <div key={i} dangerouslySetInnerHTML={{ __html: l.html }} />))}
     </div>
   );
 }
@@ -2242,6 +2305,84 @@ function DocumentsModal({ documents, selected, onToggle, onSetMany, onClose }) {
   );
 }
 
+
+// ---------------------------------------------------------------- button labels
+
+// Every element with a title shows it in a small rounded label after a short hover (sooner than the
+// system's own tooltip, which is then turned off for that element). Works for all buttons at once.
+const TIP_DELAY_MS = 250;
+function TooltipLayer() {
+  const [tip, setTip] = useState(null);     // { text, x, y, below }
+  useEffect(() => {
+    let timer = null;
+    let current = null;
+    const hide = () => { clearTimeout(timer); timer = null; current = null; setTip(null); };
+    const show = (el) => {
+      if (!el.isConnected) return;
+      const text = el.getAttribute('data-tip');
+      if (!text) return;
+      const r = el.getBoundingClientRect();
+      const below = r.bottom + 40 < window.innerHeight;
+      setTip({ text, x: r.left + r.width / 2, y: below ? r.bottom + 6 : r.top - 6, below });
+    };
+    const over = (e) => {
+      const el = e.target instanceof Element ? e.target.closest('[title], [data-tip]') : null;
+      if (el === current) return;
+      hide();
+      if (!el) return;
+      const t = el.getAttribute('title');
+      if (t) { el.setAttribute('data-tip', t); el.removeAttribute('title'); }
+      current = el;
+      timer = setTimeout(() => show(el), TIP_DELAY_MS);
+    };
+    const out = (e) => { if (!e.relatedTarget) hide(); };
+    document.addEventListener('mouseover', over);
+    document.addEventListener('mouseout', out);
+    document.addEventListener('mousedown', hide, true);
+    document.addEventListener('keydown', hide, true);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('blur', hide);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('mouseover', over);
+      document.removeEventListener('mouseout', out);
+      document.removeEventListener('mousedown', hide, true);
+      document.removeEventListener('keydown', hide, true);
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('blur', hide);
+    };
+  }, []);
+  const boxRef = useRef(null);
+  const [shift, setShift] = useState(0);
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el || !tip) { setShift(0); return; }
+    const r = el.getBoundingClientRect();
+    const left = r.left - shift;          // where it would be without the current shift
+    const right = r.right - shift;
+    if (left < 6) setShift(6 - left);
+    else if (right > window.innerWidth - 6) setShift(window.innerWidth - 6 - right);
+    else setShift(0);
+  }, [tip]);
+  if (!tip) return null;
+  return createPortal(
+    <div
+      ref={boxRef}
+      role="tooltip"
+      style={{
+        position: 'fixed', left: tip.x + shift, top: tip.y, zIndex: 300, pointerEvents: 'none',
+        transform: `translate(-50%, ${tip.below ? '0' : '-100%'})`,
+      }}
+    >
+      <div className="ui-tip max-w-xs px-2.5 py-1 rounded-lg bg-gray-900 dark:bg-gray-700 text-white text-xs font-medium shadow-lg whitespace-pre-line"
+           style={{ '--tip-from': tip.below ? '-3px' : '3px' }}>
+        {tip.text}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 export default function App() {
   const [sessionId, setSessionId] = useState(null);
   const [documents, setDocuments] = useState([]);
@@ -2684,7 +2825,16 @@ export default function App() {
         newDocs.forEach(doc => next.add(doc.id));
         return next;
       });
-      failed.forEach(f => {
+      if (failed.length > 3) {
+        // Many files from a ZIP: one message instead of one per file.
+        const list = failed.slice(0, 8).map(f => `• ${f.filename}: ${f.error}`).join('\n');
+        const more = failed.length > 8 ? `\n…and ${failed.length - 8} more.` : '';
+        setMessages(prev => [...prev, {
+          id: `msg-${Date.now()}-${Math.random()}`,
+          role: 'assistant',
+          content: `I couldn't analyze ${failed.length} files:\n${list}${more}`,
+        }]);
+      } else failed.forEach(f => {
         const ext = (String(f.filename).match(/\.([A-Za-z0-9]+)$/) || [, 'file'])[1].toLowerCase();
         setMessages(prev => [...prev, {
           id: `msg-${Date.now()}-${Math.random()}`,
@@ -2697,7 +2847,12 @@ export default function App() {
         suggestFor(data.session_id, newDocs[newDocs.length - 1]);   // several files: only the last one
         const hidden = finished.reduce((n, j) => n + ((j.doc && j.doc.secrets_hidden) || 0), 0);
         const note = hidden ? ` ${hidden} password${hidden === 1 ? '' : 's'}, key${hidden === 1 ? '' : 's'} or card number${hidden === 1 ? '' : 's'} hidden from NVIDIA.` : '';
-        showToast(`Successfully indexed ${newDocs.length} document(s).${note}`, 'success');
+        const zips = data.archives || [];
+        const skippedInZips = zips.reduce((n, z) => n + (z.skipped || 0), 0);
+        const zipNote = zips.length
+          ? ` From ${zips.length === 1 ? zips[0].filename : `${zips.length} ZIPs`}${skippedInZips ? `; ${skippedInZips} file${skippedInZips === 1 ? '' : 's'} skipped (hidden, unsupported or already indexed)` : ''}.`
+          : '';
+        showToast(`Successfully indexed ${newDocs.length} document(s).${zipNote}${note}`, 'success');
       } else if (failed.length > 0) {
         showToast(`Couldn't index ${failed.length === 1 ? `"${failed[0].filename}"` : `${failed.length} files`}.`, 'error');
       }
@@ -2817,8 +2972,8 @@ export default function App() {
           messages: [...c.messages, { id: answerId, role: 'assistant', content: data.answer, animate: true }],
         } : c)));
         // Once the lines have appeared, show the answer without the effect (e.g. after switching tabs).
-        const lines = answerLines(data.answer).length;
-        const revealMs = lines * Math.min(130, 3200 / Math.max(1, lines)) + 700;
+        const words = countWords(data.answer);
+        const revealMs = words * wordStep(words) + 600;
         setTimeout(() => setChatMessages(chatId, prev => prev.map(m => (m.id === answerId ? { ...m, animate: false } : m))), revealMs);
       } else {
         showToast(`Query failed: ${data.detail}`, 'error');
@@ -2880,11 +3035,15 @@ export default function App() {
   };
 
   // "+": open an empty chat (reuse one that is still empty).
-  // "+" always opens a new chat tab.
+  // "+": open a new chat, unless one is still unused (no conversation yet): then go to that one.
   const startNewChat = () => {
-    const c = newChat();
-    setChats(prev => [...prev, c]);
-    setActiveChatId(c.id);
+    const unused = chats.find(c => c.messages.length === 0 && !pendingChats.has(c.id));
+    if (unused) setActiveChatId(unused.id);
+    else {
+      const c = newChat();
+      setChats(prev => [...prev, c]);
+      setActiveChatId(c.id);
+    }
     setInput('');
     setTimeout(() => textareaRef.current?.focus(), 0);
   };
@@ -3011,6 +3170,8 @@ export default function App() {
           </div>
         );
       })()}
+
+      <TooltipLayer />
 
       {viewing && viewing.kind === 'file' && (
         <FileViewer key={viewing.doc.id} doc={viewing.doc} sessionId={sessionId} origin={viewing.origin} onClosed={() => setViewing(null)} />
@@ -3237,6 +3398,10 @@ export default function App() {
               <li>Code: PY, JS, TS, JSX, TSX, JAVA, GO, RS, C, CPP, CS, PHP, RB, KT, SWIFT, SQL, SH and more</li>
               <li>Config and logs: JSON, YAML, TOML, XML, INI, LOG</li>
               <li>
+                ZIP: a folder, project or codebase
+                <span className="block text-xs text-gray-500 mt-1">Every file above inside it is indexed, folders included. Hidden files (like .env), .git, node_modules and lock files are skipped.</span>
+              </li>
+              <li>
                 Images: JPG, PNG, BMP, TIFF, WEBP 
                 <span className="block text-xs text-gray-500 mt-1">Text in images is read with OCR. Photos without text (products, charts, scenes) need local AI with an image model, chosen in Settings.</span>
               </li>
@@ -3294,7 +3459,7 @@ export default function App() {
           </button>
         </div>
 
-        {chats.length > 1
+        {(chats.length > 1 || chats[0].messages.length > 0 || pendingChats.size > 0)
           ? <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} onRename={renameChat} />
           : <div data-tauri-drag-region className="flex-1 h-full" />}
 
@@ -3399,7 +3564,7 @@ export default function App() {
             ) : (
               <>
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-1 pointer-events-none">or click to browse</p>
-                <p className="text-[10px] text-gray-400 dark:text-gray-600 mt-2 uppercase tracking-wide pointer-events-none">PDF · XLSX · DOCX · TXT · CSV</p>
+                <p className="text-[10px] text-gray-400 dark:text-gray-600 mt-2 uppercase tracking-wide pointer-events-none">PDF · XLSX · DOCX · TXT · CSV · ZIP</p>
               </>
             )}
           </div>

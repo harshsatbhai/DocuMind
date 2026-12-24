@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from . import ai, appdata, jobs, limits, models_list, ollama_setup, storage
+from . import ai, appdata, archive, jobs, limits, models_list, ollama_setup, storage
 from .tesseract import ocr_available
 
 DESKTOP_TOKEN = os.environ.get("DOCUMIND_TOKEN")  # set only by the desktop launcher
@@ -479,6 +479,7 @@ async def upload_files(
     
     queued = []
     failed_files = []
+    archives = []
     total_bytes = 0
     max_total = int(limits.MAX_TOTAL_MB * limits.MB)
     
@@ -497,6 +498,33 @@ async def upload_files(
             failed_files.append({"filename": file.filename,
                                  "error": f"Skipped: this upload is over the {limits.fmt_limit(limits.MAX_TOTAL_MB)} total limit."})
             continue
+        if archive.is_zip(file.filename):
+            # A ZIP (folder, project, codebase): index every readable file inside it on its own.
+            try:
+                inner, skipped = await run_in_threadpool(archive.extract, contents, file.filename)
+            except archive.ArchiveError as e:
+                failed_files.append({"filename": file.filename, "error": str(e)})
+                continue
+            if not inner:
+                failed_files.append({"filename": file.filename, "error": "No files DocuMind can read were found in it."})
+                continue
+            already = {d["filename"] for d in storage.list_documents(session_id)} if session_id else set()
+            repeat = [n for n, _ in inner if n in already]
+            if repeat:                      # the same ZIP again: don't index its files twice
+                skipped["already_indexed"] = len(repeat)
+                inner = [(n, b) for n, b in inner if n not in already]
+                if not inner:
+                    failed_files.append({"filename": file.filename, "error": "Every file in it is already indexed."})
+                    continue
+            if limits.ENFORCED and len(queued) + len(inner) > limits.MAX_FILES:
+                failed_files.append({"filename": file.filename, "error": f"It has {len(inner)} files; the limit is "
+                                     f"{limits.MAX_FILES} files per upload."})
+                continue
+            for name, data in inner:
+                queued.append(jobs.submit(session_id, name, data))
+            archives.append({"filename": file.filename, "files": len(inner),
+                             "skipped": sum(skipped.values()), "details": skipped})
+            continue
         # Indexing runs in the background; the app polls GET /jobs for progress.
         queued.append(jobs.submit(session_id, file.filename, contents))
             
@@ -507,7 +535,8 @@ async def upload_files(
     return {
         "session_id": session_id,
         "jobs": queued,
-        "failed": failed_files
+        "failed": failed_files,
+        "archives": archives,
     }
 
 @app.get("/jobs")

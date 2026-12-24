@@ -136,12 +136,12 @@ html.dark .chat-answer :not(pre) > code {
   [data-entering] { animation: none; }
 }
 
-/* ---- Answers appear line by line: each line fades in and rises slightly. */
-@keyframes answer-line {
-  from { opacity: 0; transform: translateY(6px); filter: blur(3px); }
-  to   { opacity: 1; transform: none; filter: none; }
+/* ---- Answers appear word by word: each word fades in quickly (with a hint of blur), like ChatGPT. */
+@keyframes word-in {
+  from { opacity: 0; filter: blur(3px); }
+  to   { opacity: 1; filter: none; }
 }
-.answer-line { animation: answer-line 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.answer-word { animation: word-in 360ms ease-out both; }
 
 /* While an answer is being written: one softly pulsing dot. */
 @keyframes thinking {
@@ -165,7 +165,8 @@ html.dark .thinking-dot { background: #e5e7eb; }
 .modal-pop  { animation: pop-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
 @media (prefers-reduced-motion: reduce) {
-  .answer-line, .tab-in, .empty-in, .modal-pop { animation: fade-in 200ms ease-out both; }
+  .tab-in, .empty-in, .modal-pop { animation: fade-in 200ms ease-out both; }
+  .answer-word { animation: fade-in 160ms ease-out both; }
   .thinking-dot { animation: none; }
 }
 
@@ -194,3 +195,8 @@ html.dark .thinking-dot { background: #e5e7eb; }
 .doc-page th { background: #f9fafb; font-weight: 600; }
 .doc-page pre.text { margin: 0; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; line-height: 1.6; }
 @media (prefers-reduced-motion: reduce) { .menu-pop { animation: fade-in 120ms ease-out both; } }
+
+/* Labels on buttons: shown sooner than the system's, in a small rounded box. */
+@keyframes tip-in { from { opacity: 0; transform: translateY(var(--tip-from, -3px)); } to { opacity: 1; transform: none; } }
+.ui-tip { animation: tip-in 120ms ease-out both; }
+@media (prefers-reduced-motion: reduce) { .ui-tip { animation: fade-in 100ms ease-out both; } }
