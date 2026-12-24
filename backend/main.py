@@ -12,11 +12,11 @@ load_dotenv()
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from . import ai, appdata, jobs, limits, models_list, ollama_setup, storage
-from .parser import ocr_available
+from .tesseract import ocr_available
 
 DESKTOP_TOKEN = os.environ.get("DOCUMIND_TOKEN")  # set only by the desktop launcher
 
@@ -100,6 +100,7 @@ def startup():
     print(f"Storage: {storage.BACKEND}" + (f" at {appdata.data_dir()}" if storage.BACKEND == "sqlite" else ""))
     print(f"OCR (Tesseract): {'available' if ocr_available() else 'NOT installed'}")
     storage.init_db()
+    jobs.warm_up()
 
 @app.get("/healthz")
 def healthz():
@@ -473,6 +474,7 @@ async def query(
     question: str = Form(...),
     doc_ids: List[str] = Form([]),
     chat_id: str = Form(None),
+    chat_title: str = Form(None),
 ):
     context = ""
     photos = []  # (filename, jpeg) the image model should look at again
@@ -571,7 +573,7 @@ User Input: {question}"""
         raise HTTPException(status_code=500, detail=f"LLM failed: {str(e)}")
 
     if session_id:
-        storage.add_messages(session_id, [("user", question), ("assistant", final_answer)], chat_id)
+        storage.add_messages(session_id, [("user", question), ("assistant", final_answer)], chat_id, chat_title)
     return {"answer": final_answer}
 
 
@@ -633,6 +635,135 @@ def _retrieve(session_id: str, question: str, doc_ids: list[str]):
 def delete_session_route(session_id: str):
     storage.clear_session(session_id)
     return {"status": "cleared"}
+
+class RenameIn(BaseModel):
+    name: str
+
+
+def _clean_name(name: str, limit: int) -> str:
+    name = " ".join((name or "").split())
+    if not name:
+        raise HTTPException(status_code=400, detail="The name can't be empty.")
+    if any(ch in name for ch in '/\\'):
+        raise HTTPException(status_code=400, detail="The name can't contain / or \\.")
+    return name[:limit]
+
+
+@app.patch("/session/{session_id}/chat/{chat_id}")
+def rename_chat_route(session_id: str, chat_id: str, body: RenameIn):
+    title = _clean_name(body.name, 80)
+    storage.rename_chat(session_id, chat_id, title)
+    return {"title": title}
+
+
+@app.patch("/session/{session_id}/document/{doc_id}")
+def rename_document_route(session_id: str, doc_id: str, body: RenameIn):
+    name = _clean_name(body.name, 200)
+    if not storage.rename_document(session_id, doc_id, name):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return {"filename": name}
+
+
+_SOURCE_LINE = re.compile(r"^\[Source: [^\]|]*(?:\|\s*([^\]]*))?\]\s*")
+
+
+@app.get("/session/{session_id}/document/{doc_id}/chunks")
+def document_chunks_route(session_id: str, doc_id: str):
+    """Every excerpt of a document as stored for search, with where it came from (page, slide, sheet...)."""
+    doc = storage.get_document(session_id, doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    out = []
+    for idx, content in storage.document_chunks(session_id, doc_id):
+        m = _SOURCE_LINE.match(content)
+        out.append({"index": idx, "where": (m.group(1) or "").strip() if m else "",
+                    "text": content[m.end():] if m else content})
+    return {"filename": doc["filename"], "chunks": out}
+
+
+def _original(session_id: str, doc_id: str):
+    doc = storage.get_document(session_id, doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    data = storage.load_original(doc_id)
+    if data is None:
+        raise HTTPException(status_code=410, detail="This file was indexed before DocuMind kept copies for viewing. "
+                                                    "Upload it again to view it here.")
+    return doc, data
+
+
+@app.get("/session/{session_id}/document/{doc_id}/view")
+def view_document(session_id: str, doc_id: str):
+    from . import viewer
+    doc, data = _original(session_id, doc_id)
+    try:
+        info = viewer.describe(data, doc["filename"])
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"This file can't be shown: {e}")
+    return {"filename": doc["filename"], **info}
+
+
+@app.get("/session/{session_id}/document/{doc_id}/page/{index}")
+def view_page(session_id: str, doc_id: str, index: int, scale: float = 2.0):
+    from . import viewer
+    doc, data = _original(session_id, doc_id)
+    try:
+        png = viewer.page_image(data, index, scale)
+    except IndexError:
+        raise HTTPException(status_code=404, detail="No such page.")
+    return Response(content=png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+
+
+_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+                ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff"}
+
+
+@app.get("/session/{session_id}/document/{doc_id}/file")
+def view_file(session_id: str, doc_id: str):
+    doc, data = _original(session_id, doc_id)
+    ext = os.path.splitext(doc["filename"].lower())[1]
+    if ext in (".tif", ".tiff", ".bmp"):          # webviews can't show these: convert to PNG
+        from PIL import Image
+        import io as _io
+        buf = _io.BytesIO()
+        Image.open(_io.BytesIO(data)).save(buf, format="PNG")
+        return Response(content=buf.getvalue(), media_type="image/png")
+    return Response(content=data, media_type=_IMAGE_TYPES.get(ext, "application/octet-stream"))
+
+
+_caps_cache: dict = {}
+
+
+@app.get("/ai/ready")
+def ai_ready():
+    """Whether the AI can answer right now. Offline: Ollama is running and an LLM, a model that reads
+    images and an embedding model are loaded. Online: an NVIDIA key is saved."""
+    settings = appdata.load_settings()
+    if settings.get("provider") == "nvidia":
+        key = bool(appdata.public_settings().get("nvidia_key_set"))
+        return {"ready": key, "missing": [] if key else ["an NVIDIA API key (save it first)"]}
+    url = settings.get("ollama_url") or "http://localhost:11434"
+    if not ollama_setup.version(url):
+        return {"ready": False, "missing": ["Ollama installed and started"]}
+    try:
+        in_memory = [m["model"] for m in ollama_setup.loaded(url)]
+    except Exception:
+        in_memory = []
+    have = {"llm": False, "vision": False, "embedding": False}
+    for model in in_memory:
+        if model not in _caps_cache:
+            _caps_cache[model] = ollama_setup.capabilities(url, model)
+        caps = _caps_cache[model]
+        if "embedding" in caps:
+            have["embedding"] = True
+        if "completion" in caps:
+            have["llm"] = True
+        if "vision" in caps:
+            have["vision"] = True
+    labels = {"llm": "an LLM", "vision": "a vision model", "embedding": "an embedding model"}
+    missing = [f"{labels[k]} loaded" for k, ok in have.items() if not ok]
+    return {"ready": not missing, "missing": missing}
+
 
 @app.delete("/session/{session_id}/chat/{chat_id}")
 def delete_chat_route(session_id: str, chat_id: str):

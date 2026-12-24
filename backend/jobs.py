@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import ai, storage
 from . import redact
-from .parser import NoTextInImage, _header, image_for_vision, parse_file_to_chunks
 
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
@@ -64,6 +63,9 @@ def get(session_id: str, job_ids=None) -> list[dict]:
 
 
 def _run(job_id, session_id, filename, data):
+    # The document reader loads large libraries (pandas, docx, pptx...); it is imported on first use
+    # (or by warm_up() shortly after start) so the engine is ready sooner.
+    from .parser import NoTextInImage, parse_file_to_chunks
     doc_id = str(uuid.uuid4())
     try:
         sha = hashlib.sha256(data).hexdigest()
@@ -87,6 +89,10 @@ def _run(job_id, session_id, filename, data):
             storage.insert_document(session_id, doc_id, filename, sha, model, chunks, embeddings, size_bytes=len(data))
             chunks_count = len(chunks)
             hidden = redact.count("\n".join(chunks)) if ai.redacting() else 0
+        try:
+            storage.save_original(doc_id, filename, data)   # for "View file"
+        except OSError as e:
+            print(f"Could not keep a copy of {filename} for viewing: {e}")
         _update(job_id, status="done", stage="done",
                 doc={"doc_id": doc_id, "filename": filename, "chunks_count": chunks_count,
                      "size_bytes": len(data), "created_at": time.time(),
@@ -106,7 +112,8 @@ def _picture_reader(filename):
     return lambda jpeg, kind, where: ai.read_picture(jpeg, filename, where, kind)
 
 
-def _describe_photo(job_id, filename, data, sha, reason: NoTextInImage) -> list[str]:
+def _describe_photo(job_id, filename, data, sha, reason) -> list[str]:
+    from .parser import _header, image_for_vision
     """A photo without text (or no Tesseract): the local image model describes it once, and the
     description is indexed like text. A resized copy is kept for questions about the photo."""
     if not ai.vision_model():
@@ -126,3 +133,9 @@ def _describe_photo(job_id, filename, data, sha, reason: NoTextInImage) -> list[
 def any_running() -> bool:
     with _lock:
         return any(j["status"] == "running" for j in _jobs.values())
+
+
+def warm_up():
+    """Load the document reader in the background after start, so the first upload doesn't wait for it."""
+    import importlib
+    threading.Thread(target=importlib.import_module, args=(".parser", __package__), daemon=True).start()

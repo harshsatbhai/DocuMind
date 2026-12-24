@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, ChevronLeft, Filter, ChevronRight, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, ChevronLeft, Filter, MoreVertical, Pencil, Eye, Layers, ZoomIn, ZoomOut, ChevronRight, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
 import { checkForUpdate, installUpdate, restartApp, DOWNLOAD_PAGE } from './updater';
@@ -1347,8 +1347,10 @@ function AnswerText({ html, animate, follow }) {
 // Chat tabs in the top bar. The close button shows on hover, at the tab's right end.
 // When tabs don't fit, an arrow at either end (over a fade) moves one tab at a time.
 const TAB_STEP = 172;   // tab width (168) + gap (4)
-function ChatTabs({ chats, activeId, onSelect, onClose }) {
+function ChatTabs({ chats, activeId, onSelect, onClose, onRename }) {
   const listRef = useRef(null);
+  const [menuFor, setMenuFor] = useState(null);
+  const [renaming, setRenaming] = useState(null);
   const [edges, setEdges] = useState({ left: false, right: false });
   const measure = () => {
     const el = listRef.current;
@@ -1390,11 +1392,22 @@ function ChatTabs({ chats, activeId, onSelect, onClose }) {
             const title = c.title || 'New chat';
             return (
               <div key={c.id} className="group/tab relative shrink-0 tab-in">
+                {renaming === c.id ? (
+                  <InlineRename
+                    value={c.title || ''}
+                    label="Chat name"
+                    maxLength={80}
+                    onSave={(t) => { setRenaming(null); onRename(c.id, t); }}
+                    onCancel={() => setRenaming(null)}
+                    className="h-8 w-[168px] px-3 rounded-[10px] border border-blue-500 bg-white dark:bg-gray-900 text-[13px] text-gray-900 dark:text-gray-100 ring-2 ring-blue-500/25 focus:outline-none"
+                  />
+                ) : (
                 <button
                   type="button"
                   role="tab"
                   aria-selected={active}
                   onClick={() => onSelect(c.id)}
+                  onDoubleClick={() => setRenaming(c.id)}
                   title={title}
                   className={`h-8 w-[168px] pl-3 pr-7 rounded-[10px] border text-[13px] text-left truncate transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                     active
@@ -1404,15 +1417,20 @@ function ChatTabs({ chats, activeId, onSelect, onClose }) {
                 >
                   {title}
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); onClose(c.id); }}
-                  aria-label={`Close ${title}`}
-                  title="Close chat"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100 transition-opacity focus:outline-none"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                )}
+                {renaming !== c.id && (
+                  <div className={`absolute right-1 top-1/2 -translate-y-1/2 ${menuFor === c.id ? '' : 'opacity-0 group-hover/tab:opacity-100 focus-within:opacity-100'} transition-opacity`}>
+                    <ActionMenu
+                      label={`Options for ${title}`}
+                      onOpenChange={(o) => setMenuFor(o ? c.id : null)}
+                      buttonClassName="p-0.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                      items={[
+                        { label: 'Rename', icon: Pencil, onSelect: () => setRenaming(c.id) },
+                        { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onClose(c.id) },
+                      ]}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1521,6 +1539,469 @@ function DocSearch({ documents, onClose, onPick, onUpload }) {
   );
 }
 
+
+
+// ---------------------------------------------------------------- menus, rename, genie windows
+
+// A ⋮ button with a small dropdown. The list is drawn in a portal with fixed position,
+// so scrolling lists and the tab strip can't clip it.
+function ActionMenu({ label, items, buttonClassName = '', onOpenChange }) {
+  const [open, setOpenState] = useState(false);
+  const [pos, setPos] = useState(null);
+  const btnRef = useRef(null);
+  const menuRef = useRef(null);
+  const setOpen = (v) => { setOpenState(v); if (onOpenChange) onOpenChange(v); };
+  useLayoutEffect(() => {
+    if (!open || !btnRef.current) return;
+    const r = btnRef.current.getBoundingClientRect();
+    const w = 184;
+    const h = items.length * 38 + 12;
+    const top = window.innerHeight - r.bottom > h + 8 ? r.bottom + 6 : Math.max(8, r.top - h - 6);
+    const left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+    setPos({ top, left, width: w });
+  }, [open]);
+  useEffect(() => {
+    if (!open) return undefined;
+    menuRef.current?.querySelector('[role="menuitem"]')?.focus();
+    const onDown = (e) => {
+      if (menuRef.current?.contains(e.target) || btnRef.current?.contains(e.target)) return;
+      setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); btnRef.current?.focus(); }
+    };
+    const onMove = (e) => { if (!menuRef.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('scroll', onMove, true);
+    window.addEventListener('resize', onMove);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('scroll', onMove, true);
+      window.removeEventListener('resize', onMove);
+    };
+  }, [open]);
+  const onMenuKey = (e) => {
+    const all = [...(menuRef.current?.querySelectorAll('[role="menuitem"]') || [])];
+    const i = all.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); all[(i + 1) % all.length]?.focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); all[(i - 1 + all.length) % all.length]?.focus(); }
+  };
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        title={label}
+        onClick={(e) => { e.stopPropagation(); setOpen(!open); }}
+        onMouseDown={(e) => e.stopPropagation()}
+        className={`${buttonClassName} ${open ? '!opacity-100' : ''}`}
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+      {open && pos && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label={label}
+          onKeyDown={onMenuKey}
+          style={{ position: 'fixed', top: pos.top, left: pos.left, width: pos.width }}
+          className="z-[140] py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-xl menu-pop"
+        >
+          {items.map((it) => {
+            const Icon = it.icon;
+            return (
+              <button
+                key={it.label}
+                type="button"
+                role="menuitem"
+                onClick={(e) => { e.stopPropagation(); setOpen(false); it.onSelect(); }}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm text-left focus:outline-none ${
+                  it.danger
+                    ? 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 focus-visible:bg-red-50 dark:focus-visible:bg-red-900/20'
+                    : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 focus-visible:bg-gray-100 dark:focus-visible:bg-gray-700'
+                }`}
+              >
+                {Icon && <Icon className="w-4 h-4 shrink-0" />}
+                {it.label}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
+    </>
+  );
+}
+
+// Rename in place: Enter or clicking away saves, Esc cancels.
+function InlineRename({ value, onSave, onCancel, className, maxLength = 120, label }) {
+  const [text, setText] = useState(value);
+  const ref = useRef(null);
+  const done = useRef(false);
+  useEffect(() => { ref.current?.focus(); ref.current?.select(); }, []);
+  const finish = (save) => {
+    if (done.current) return;
+    done.current = true;
+    const t = text.trim();
+    if (save && t && t !== value) onSave(t); else onCancel();
+  };
+  return (
+    <input
+      ref={ref}
+      value={text}
+      aria-label={label}
+      maxLength={maxLength}
+      onChange={(e) => setText(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+      }}
+      onBlur={() => finish(true)}
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      className={className}
+    />
+  );
+}
+
+const prefersReducedMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+// A window that opens out of `origin` (the file's card) like the macOS genie effect, sideways:
+// the side facing the card is pinched while the window flows out and grows. Closing runs it backwards.
+// Close with the × (children get close()), Esc, or a click outside the window.
+function GenieWindow({ origin, onClosed, labelledBy, width, height, children }) {
+  const winRef = useRef(null);
+  const backRef = useRef(null);
+  const closing = useRef(false);
+  const frames = () => {
+    const el = winRef.current;
+    const r = el.getBoundingClientRect();
+    const o = origin || { left: 0, top: window.innerHeight / 2 - 24, width: 48, height: 48 };
+    const dx = o.left + o.width / 2 - r.left;
+    const dy = o.top + o.height / 2 - (r.top + r.height / 2);
+    const sy = Math.max(0.05, Math.min(1, o.height / r.height));
+    return [
+      { offset: 0, transform: `translate(${dx}px, ${dy}px) scale(0.03, ${sy})`, clipPath: 'polygon(0% 46%, 100% 0%, 100% 100%, 0% 54%)', opacity: 0 },
+      { offset: 0.1, opacity: 1 },
+      { offset: 0.55, transform: `translate(${dx * 0.32}px, ${dy * 0.2}px) scale(0.6, 0.9)`, clipPath: 'polygon(0% 24%, 100% 0%, 100% 100%, 0% 76%)', opacity: 1 },
+      { offset: 1, transform: 'translate(0px, 0px) scale(1, 1)', clipPath: 'polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)', opacity: 1 },
+    ];
+  };
+  useLayoutEffect(() => {
+    const el = winRef.current;
+    if (!el?.animate) return;
+    backRef.current?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: 'ease-out' });
+    if (prefersReducedMotion()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180 });
+    else el.animate(frames(), { duration: 560, easing: 'cubic-bezier(0.22, 0.85, 0.3, 1)' });
+  }, []);
+  const close = () => {
+    if (closing.current) return;
+    closing.current = true;
+    const el = winRef.current;
+    if (!el?.animate) { onClosed(); return; }
+    backRef.current?.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 400, easing: 'ease-in', fill: 'forwards' });
+    const anim = prefersReducedMotion()
+      ? el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: 'forwards' })
+      : el.animate(frames().reverse().map(f => ({ ...f, offset: 1 - f.offset })), { duration: 440, easing: 'cubic-bezier(0.6, 0, 0.8, 0.3)', fill: 'forwards' });
+    anim.onfinish = onClosed;
+  };
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  return createPortal(
+    <div className="fixed inset-0 z-[115]">
+      <div ref={backRef} className="absolute inset-0 bg-black/40 backdrop-blur-[2px]" onMouseDown={close} />
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none px-4">
+        <div
+          ref={winRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={labelledBy}
+          style={{ width, height, transformOrigin: 'left center' }}
+          className="pointer-events-auto max-w-[94vw] flex flex-col bg-gray-100 dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-2xl overflow-hidden"
+        >
+          {children(close)}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function ViewerTop({ id, title, onClose }) {
+  return (
+    <div className="h-12 shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-3">
+      <span />
+      <h3 id={id} className="max-w-[56ch] truncate text-sm font-semibold text-gray-800 dark:text-gray-100" title={title}>{title}</h3>
+      <button type="button" onClick={onClose} aria-label="Close viewer" title="Close"
+              className="justify-self-end p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-800 hover:text-gray-800 dark:hover:text-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+        <X className="w-[18px] h-[18px]" />
+      </button>
+    </div>
+  );
+}
+
+// Fetch a file part (PDF page, image) with the engine's token and show it as an object URL.
+function useBlobUrl(path, enabled) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => {
+    if (!enabled || !path) return undefined;
+    let alive = true;
+    let made = null;
+    api(path).then(r => (r.ok ? r.blob() : null)).then(b => {
+      if (!alive || !b) return;
+      made = URL.createObjectURL(b);
+      setUrl(made);
+    }).catch(() => {});
+    return () => { alive = false; if (made) URL.revokeObjectURL(made); };
+  }, [path, enabled]);
+  return url;
+}
+
+const VIEW_BASE = 680;    // page width in CSS pixels at 100%
+const ZOOMS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+
+function PdfPage({ base, index, size, zoom, scrollerRef }) {
+  const ref = useRef(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) setSeen(true); },
+      { root: scrollerRef.current, rootMargin: '800px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  const k = VIEW_BASE / 612;                         // CSS px per PDF point at 100%
+  const dpr = window.devicePixelRatio || 1;
+  const want = k * zoom * dpr;
+  const scale = want <= 1.6 ? 1.6 : want <= 2.4 ? 2.4 : want <= 3.2 ? 3.2 : 4;
+  const url = useBlobUrl(`${base}/page/${index}?scale=${scale}`, seen);
+  const w = size[0] * k * zoom;
+  const h = size[1] * k * zoom;
+  return (
+    <div ref={ref} data-page={index + 1} style={{ width: w, height: h }} className="shrink-0 bg-white shadow-md rounded-sm overflow-hidden">
+      {url
+        ? <img src={url} alt={`Page ${index + 1}`} draggable={false} className="w-full h-full select-none" />
+        : <div className="w-full h-full flex items-center justify-center text-xs text-gray-400">Loading page {index + 1}…</div>}
+    </div>
+  );
+}
+
+function ImagePage({ base, zoom }) {
+  const url = useBlobUrl(`${base}/file`, true);
+  const [nat, setNat] = useState(null);
+  const w = nat ? Math.min(nat[0], VIEW_BASE) * zoom : VIEW_BASE * zoom;
+  return (
+    <div data-page={1} className="shrink-0 bg-white shadow-md rounded-sm overflow-hidden" style={{ width: w }}>
+      {url
+        ? <img src={url} alt="" draggable={false} onLoad={(e) => setNat([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])} className="w-full h-auto block select-none" />
+        : <div className="h-64 flex items-center justify-center text-xs text-gray-400">Loading…</div>}
+    </div>
+  );
+}
+
+const viewerWidth = (name) => {
+  const ext = fileExt(name);
+  if (['xlsx', 'csv', 'tsv'].includes(ext)) return 'min(1080px, 94vw)';
+  return 'min(780px, 94vw)';
+};
+
+// "View file": the original file, page by page, with zoom and page navigation.
+function FileViewer({ doc, sessionId, origin, onClosed }) {
+  const base = `/session/${sessionId}/document/${doc.id}`;
+  const [info, setInfo] = useState(null);
+  const [error, setError] = useState(null);
+  const [zoom, setZoom] = useState(1);
+  const [current, setCurrent] = useState(1);
+  const [pageText, setPageText] = useState('');
+  const [badPage, setBadPage] = useState(false);
+  const scrollerRef = useRef(null);
+  const anchor = useRef(null);
+  useEffect(() => {
+    let alive = true;
+    apiJson(`${base}/view`).then(({ ok, data }) => {
+      if (!alive) return;
+      if (ok) setInfo(data); else setError(data.detail || 'This file can’t be shown.');
+    }).catch(() => alive && setError('This file can’t be shown.'));
+    return () => { alive = false; };
+  }, [base]);
+  const total = info ? info.pages.length : 0;
+
+  // Zoom keeps the middle of the view in place.
+  const changeZoom = (next) => {
+    const el = scrollerRef.current;
+    if (el) anchor.current = { y: (el.scrollTop + el.clientHeight / 2) / Math.max(1, el.scrollHeight), x: (el.scrollLeft + el.clientWidth / 2) / Math.max(1, el.scrollWidth) };
+    setZoom(z => Math.min(3, Math.max(0.5, typeof next === 'function' ? next(z) : next)));
+  };
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !anchor.current) return;
+    el.scrollTop = anchor.current.y * el.scrollHeight - el.clientHeight / 2;
+    el.scrollLeft = anchor.current.x * el.scrollWidth - el.clientWidth / 2;
+    anchor.current = null;
+  }, [zoom]);
+  const stepZoom = (dir) => changeZoom(z => {
+    if (dir > 0) return ZOOMS.find(v => v > z + 0.001) || 3;
+    return [...ZOOMS].reverse().find(v => v < z - 0.001) || 0.5;
+  });
+  // Pinch on a trackpad, or Ctrl/Cmd + scroll wheel.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return undefined;
+    const onWheel = (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      changeZoom(z => z * Math.exp(-e.deltaY * 0.0025));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [info]);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.key === '=' || e.key === '+') { e.preventDefault(); stepZoom(1); }
+      else if (e.key === '-') { e.preventDefault(); stepZoom(-1); }
+      else if (e.key === '0') { e.preventDefault(); changeZoom(1); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const onScroll = () => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const line = el.scrollTop + el.clientHeight * 0.35;
+    let page = 1;
+    el.querySelectorAll('[data-page]').forEach(p => { if (p.offsetTop <= line) page = Number(p.dataset.page); });
+    setCurrent(page);
+  };
+  const goTo = () => {
+    const n = parseInt(pageText, 10);
+    const el = scrollerRef.current?.querySelector(`[data-page="${n}"]`);
+    if (!el || !(n >= 1 && n <= total)) {
+      setBadPage(true);
+      setTimeout(() => setBadPage(false), 900);
+      return;
+    }
+    scrollerRef.current.scrollTop = el.offsetTop - 16;
+    setCurrent(n);
+  };
+  return (
+    <GenieWindow origin={origin} onClosed={onClosed} labelledBy="viewer-title" width={viewerWidth(doc.name)} height="min(90vh, 1100px)">
+      {(close) => (
+        <>
+          <ViewerTop id="viewer-title" title={doc.name} onClose={close} />
+          <div ref={scrollerRef} onScroll={onScroll} className="flex-1 min-h-0 mx-3 rounded-xl bg-gray-200/80 dark:bg-black/50 overflow-auto">
+            {error ? (
+              <div className="h-full flex items-center justify-center p-8 text-center text-sm text-gray-600 dark:text-gray-300">{error}</div>
+            ) : !info ? (
+              <div className="h-full flex items-center justify-center text-sm text-gray-500 dark:text-gray-400">Opening…</div>
+            ) : (
+              <div className="min-w-full w-max flex flex-col items-center gap-5 p-6">
+                {info.kind === 'pdf' && info.pages.map((size, i) => (
+                  <PdfPage key={i} base={base} index={i} size={size} zoom={zoom} scrollerRef={scrollerRef} />
+                ))}
+                {info.kind === 'image' && <ImagePage base={base} zoom={zoom} />}
+                {info.kind === 'html' && info.pages.map((html, i) => (
+                  <div key={i} data-page={i + 1}
+                       className="doc-page shrink-0 bg-white text-gray-900 shadow-md rounded-sm"
+                       style={{ width: VIEW_BASE * zoom, minHeight: total > 1 ? VIEW_BASE * zoom * 0.6 : undefined, fontSize: 15 * zoom, padding: `${40 * zoom}px ${48 * zoom}px` }}
+                       dangerouslySetInnerHTML={{ __html: html }} />
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="h-12 shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-3">
+            <label className="flex items-center gap-2 text-xs font-medium text-gray-600 dark:text-gray-300">
+              Navigate:
+              <input
+                value={pageText}
+                onChange={(e) => setPageText(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); goTo(); } }}
+                inputMode="numeric"
+                placeholder="Page no."
+                aria-label="Go to page number"
+                disabled={!info}
+                className={`w-24 h-7 px-2.5 rounded-lg border bg-white dark:bg-gray-800 text-xs text-gray-900 dark:text-gray-100 placeholder:text-gray-400 focus:outline-none focus:ring-2 transition-colors ${
+                  badPage ? 'border-red-400 ring-2 ring-red-400/40' : 'border-gray-300 dark:border-gray-700 focus:ring-blue-500/40 focus:border-blue-500'
+                }`}
+              />
+            </label>
+            <span className="text-xs text-gray-600 dark:text-gray-300 tabular-nums" aria-live="polite">
+              {total > 1 ? `Page ${current} of ${total}` : ''}
+            </span>
+            <div className="justify-self-end flex items-center gap-1">
+              <button type="button" onClick={() => stepZoom(-1)} disabled={!info || zoom <= 0.5} aria-label="Zoom out" title="Zoom out"
+                      className="p-1.5 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-800 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button type="button" onClick={() => changeZoom(1)} disabled={!info} title="Reset zoom"
+                      className="w-12 text-xs tabular-nums text-gray-600 dark:text-gray-300 rounded-lg py-1 hover:bg-gray-200 dark:hover:bg-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                {Math.round(zoom * 100)}%
+              </button>
+              <button type="button" onClick={() => stepZoom(1)} disabled={!info || zoom >= 3} aria-label="Zoom in" title="Zoom in"
+                      className="p-1.5 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-800 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+                <ZoomIn className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </GenieWindow>
+  );
+}
+
+// "Show chunks": every excerpt DocuMind searches, in order.
+function ChunksViewer({ doc, sessionId, origin, onClosed }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    apiJson(`/session/${sessionId}/document/${doc.id}/chunks`).then(({ ok, data: d }) => {
+      if (!alive) return;
+      if (ok) setData(d); else setError(d.detail || 'Couldn’t load the chunks.');
+    }).catch(() => alive && setError('Couldn’t load the chunks.'));
+    return () => { alive = false; };
+  }, [doc.id, sessionId]);
+  const n = data ? data.chunks.length : 0;
+  return (
+    <GenieWindow origin={origin} onClosed={onClosed} labelledBy="chunks-title" width="min(980px, 94vw)" height="min(88vh, 1000px)">
+      {(close) => (
+        <>
+          <ViewerTop id="chunks-title" title={doc.name} onClose={close} />
+          <div className="flex-1 min-h-0 mx-3 rounded-xl bg-gray-200/80 dark:bg-black/50 overflow-y-auto">
+            {error ? (
+              <div className="h-full flex items-center justify-center p-8 text-sm text-gray-600 dark:text-gray-300">{error}</div>
+            ) : !data ? (
+              <div className="h-full flex items-center justify-center text-sm text-gray-500 dark:text-gray-400">Loading chunks…</div>
+            ) : (
+              <ol className="flex flex-col gap-4 p-5">
+                {data.chunks.map((c, i) => (
+                  <li key={c.index} className="min-h-[120px] bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl px-6 py-5 shadow-sm">
+                    <p className="text-xs font-semibold text-gray-500 dark:text-gray-400 mb-2">
+                      Chunk {i + 1} of {n}{c.where ? ` · ${c.where}` : ''}
+                    </p>
+                    <p className="text-[15px] leading-7 text-gray-800 dark:text-gray-100 whitespace-pre-wrap break-words">{c.text}</p>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+          <div className="h-11 shrink-0 flex items-center justify-center text-xs text-gray-600 dark:text-gray-300">
+            {data ? `${n} ${n === 1 ? 'chunk' : 'chunks'}` : ''}
+          </div>
+        </>
+      )}
+    </GenieWindow>
+  );
+}
 
 // ---------------------------------------------------------------- documents table
 
@@ -1779,6 +2260,10 @@ export default function App() {
   const [chatToDelete, setChatToDelete] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showDocsTable, setShowDocsTable] = useState(false);
+  const [renamingDoc, setRenamingDoc] = useState(null);
+  const [docMenuFor, setDocMenuFor] = useState(null);
+  const [viewing, setViewing] = useState(null);       // { kind: 'file' | 'chunks', doc, origin }
+  const [aiReady, setAiReady] = useState(null);       // { ready, missing } while Settings is open
   const [highlightDoc, setHighlightDoc] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     try { return localStorage.getItem('sidebarHidden') !== '1'; } catch { return true; }
@@ -1941,12 +2426,11 @@ export default function App() {
   // On start: read limits and status, and (desktop) restore the last documents and chat.
   useEffect(() => {
     (async () => {
-      const shownAt = Date.now();
       try {
         await getBackend();          // desktop: waits until the local engine answers
-        const lim = await apiJson('/limits');
+        // Limits, status and the saved workspace are independent: ask for all three at once.
+        const [lim, st, ws] = await Promise.all([apiJson('/limits'), apiJson('/status'), apiJson('/workspace')]);
         if (lim.ok) setLimits({ ...DEFAULT_LIMITS, ...lim.data });
-        const st = await apiJson('/status');
         if (st.ok) {
           setAppStatus(st.data);
           if (st.data.desktop && st.data.provider === 'nvidia' && !st.data.nvidia_key_set) openSettings();
@@ -1956,7 +2440,6 @@ export default function App() {
               .then(({ ok, data }) => { if (ok && data && (!data.ok || (data.missing || []).length)) openSettings(data); });
           }
         }
-        const ws = await apiJson('/workspace');
         if (ws.ok && ws.data.session_id) {
           setSessionId(ws.data.session_id);
           const docs = (ws.data.documents || []).map(d => ({ id: d.doc_id, name: d.filename, chunks: d.chunks_count, size: d.size_bytes || 0, uploadedAt: d.created_at }));
@@ -1977,9 +2460,6 @@ export default function App() {
             if (saved && saved.sessionId === ws.data.session_id && docs.some(d => d.id === saved.docId)) setSuggest(saved);
           } catch { /* storage unavailable */ }
         }
-        // Keep the logo up for a moment at least, so a fast start doesn't flash.
-        const wait = 700 - (Date.now() - shownAt);
-        if (wait > 0) await new Promise(r => setTimeout(r, wait));
         setEngineReady(true);
         // Look for a newer version a few seconds after start, so it never slows the launch.
         if (isDesktop) setTimeout(() => checkForUpdate().then(u => u && setUpdate(u)).catch(() => {}), 4000);
@@ -2018,6 +2498,22 @@ export default function App() {
     setShowSettings(true);
     if (!firstTest && ok && (form.provider === 'ollama' || form.nvidia_key_set)) testSettings(form);
   };
+
+  // Settings can be closed without saving only once the AI works: offline, Ollama is running with an LLM,
+  // a model that reads images and an embedding model loaded; online, an NVIDIA key is saved.
+  useEffect(() => {
+    if (!showSettings || !isDesktop) return undefined;
+    let alive = true;
+    const check = () => apiJson('/ai/ready').then(({ ok, data }) => { if (alive && ok) setAiReady(data); }).catch(() => {});
+    check();
+    const t = setInterval(check, 2500);
+    return () => { alive = false; clearInterval(t); };
+  }, [showSettings]);
+  const canCloseSettings = !isDesktop || !!(aiReady && aiReady.ready);
+  const closeSettings = () => { if (canCloseSettings) setShowSettings(false); };
+  const closeHint = aiReady && !aiReady.ready
+    ? `To close without saving, first get ready: ${aiReady.missing.join(', ')}.`
+    : 'Checking whether the AI is ready…';
 
   const settingsPayload = (form = settingsForm) => {
     const body = { ...form };
@@ -2227,6 +2723,26 @@ export default function App() {
 
   const triggerFilePicker = () => fileInputRef.current?.click();
 
+  // "View file" / "Show chunks" open out of the file's card (the genie effect needs where it is).
+  const openViewer = (kind, doc) => {
+    const card = document.getElementById(`doc-${doc.id}`);
+    const r = sidebarOpen && card ? card.getBoundingClientRect() : null;
+    setViewing({ kind, doc, origin: r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null });
+  };
+
+  const renameDocument = async (doc, name) => {
+    if (!sessionId || name === doc.name) return;
+    setDocuments(prev => prev.map(d => (d.id === doc.id ? { ...d, name } : d)));
+    const { ok, data } = await apiJson(`/session/${sessionId}/document/${doc.id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+    });
+    if (ok) setDocuments(prev => prev.map(d => (d.id === doc.id ? { ...d, name: data.filename } : d)));
+    else {
+      setDocuments(prev => prev.map(d => (d.id === doc.id ? { ...d, name: doc.name } : d)));
+      showToast(`Couldn't rename the file: ${data.detail || 'unknown error'}`, 'error');
+    }
+  };
+
   // Search result picked: show the sidebar, scroll to the document and highlight it briefly.
   const revealDoc = (doc) => {
     setShowSearch(false);
@@ -2282,6 +2798,7 @@ export default function App() {
     formData.append('session_id', sid);
     formData.append('question', text);
     formData.append('chat_id', chatId);
+    if (activeChat.customTitle && !activeChat.saved && activeChat.title) formData.append('chat_title', activeChat.title);
     selectedDocs.forEach(id => formData.append('doc_ids', id));
 
     try {
@@ -2360,17 +2877,28 @@ export default function App() {
   };
 
   // "+": open an empty chat (reuse one that is still empty).
+  // "+" always opens a new chat tab.
   const startNewChat = () => {
-    // With one chat there are no tabs yet, so "+" always adds one. Otherwise reuse an empty chat.
-    const empty = chats.length > 1 && chats.find(c => c.messages.length === 0 && !pendingChats.has(c.id));
-    if (empty) setActiveChatId(empty.id);
-    else {
-      const c = newChat();
-      setChats(prev => [...prev, c]);
-      setActiveChatId(c.id);
-    }
+    const c = newChat();
+    setChats(prev => [...prev, c]);
+    setActiveChatId(c.id);
     setInput('');
     setTimeout(() => textareaRef.current?.focus(), 0);
+  };
+
+  const renameChat = async (chatId, title) => {
+    const chat = chats.find(c => c.id === chatId);
+    if (!chat) return;
+    setChats(prev => prev.map(c => (c.id === chatId ? { ...c, title, customTitle: true } : c)));
+    if (chat.saved && sessionId) {
+      const { ok, data } = await apiJson(`/session/${sessionId}/chat/${chatId}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: title }),
+      });
+      if (!ok) {
+        setChats(prev => prev.map(c => (c.id === chatId ? { ...c, title: chat.title } : c)));
+        showToast(`Couldn't rename the chat: ${data.detail || 'unknown error'}`, 'error');
+      }
+    }
   };
 
   // Close button on a tab, or the bin: an empty chat closes at once, otherwise confirm first.
@@ -2481,6 +3009,13 @@ export default function App() {
         );
       })()}
 
+      {viewing && viewing.kind === 'file' && (
+        <FileViewer key={viewing.doc.id} doc={viewing.doc} sessionId={sessionId} origin={viewing.origin} onClosed={() => setViewing(null)} />
+      )}
+      {viewing && viewing.kind === 'chunks' && (
+        <ChunksViewer key={viewing.doc.id} doc={viewing.doc} sessionId={sessionId} origin={viewing.origin} onClosed={() => setViewing(null)} />
+      )}
+
       {showDocsTable && (
         <DocumentsModal
           documents={documents}
@@ -2507,9 +3042,8 @@ export default function App() {
       {!launchGone && !backendError && (
         <div data-tauri-drag-region role="status" aria-label="Starting DocuMind" aria-hidden={engineReady || undefined}
              className={`launch-screen fixed inset-0 z-[120] flex items-center justify-center bg-gray-50 dark:bg-gray-950 ${engineReady ? 'is-leaving' : ''}`}>
-          <div className="launch-mark flex flex-col items-center gap-5">
+          <div className="launch-mark flex flex-col items-center">
             <Logo className="w-20 h-20 drop-shadow-xl" />
-            <p className="text-lg font-semibold text-gray-900 dark:text-white tracking-tight">DocuMind</p>
           </div>
         </div>
       )}
@@ -2542,10 +3076,23 @@ export default function App() {
       {showSettings && settingsForm && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-3xl w-full shadow-2xl border border-gray-200 dark:border-gray-700 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center gap-3 mb-4 text-blue-600 dark:text-blue-400">
-              <Settings className="w-6 h-6" />
-              <h3 className="text-lg font-semibold">Settings</h3>
+            <div className="flex items-center gap-3 mb-4">
+              <Settings className="w-6 h-6 text-blue-600 dark:text-blue-400" />
+              <h3 className="text-lg font-semibold text-blue-600 dark:text-blue-400">Settings</h3>
+              <button
+                type="button"
+                onClick={closeSettings}
+                disabled={!canCloseSettings}
+                aria-label="Close settings"
+                title={canCloseSettings ? 'Close settings' : closeHint}
+                className="ml-auto p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-800 dark:hover:text-gray-100 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
+            {!canCloseSettings && (
+              <p role="status" className="-mt-2 mb-4 text-xs text-amber-700 dark:text-amber-400">{closeHint}</p>
+            )}
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
               {settingsForm.provider === 'nvidia'
                 ? 'With online AI, your document text, questions and images are sent to NVIDIA.'
@@ -2599,7 +3146,8 @@ export default function App() {
             <div className="flex justify-between gap-3">
               <span />
               <div className="flex gap-3">
-                <button onClick={() => setShowSettings(false)} className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 focus:outline-none">
+                <button onClick={closeSettings} disabled={!canCloseSettings} title={canCloseSettings ? undefined : closeHint}
+                        className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none">
                   Cancel
                 </button>
                 <button onClick={saveSettings}
@@ -2744,7 +3292,7 @@ export default function App() {
         </div>
 
         {chats.length > 1
-          ? <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} />
+          ? <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} onRename={renameChat} />
           : <div data-tauri-drag-region className="flex-1 h-full" />}
 
         <div data-tauri-drag-region className="flex items-center gap-2 shrink-0 pl-2">
@@ -2886,19 +3434,47 @@ export default function App() {
                       className="mt-1 rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 cursor-pointer bg-white dark:bg-gray-800 shrink-0" 
                     />
                     <div className="flex-1 min-w-0 relative">
-                      
-                      <FileTooltip text={doc.name}>
-                        <p className="text-sm font-medium text-gray-900 dark:text-gray-200 truncate cursor-default">
-                          {doc.name}
-                        </p>
-                      </FileTooltip>
-
+                      {renamingDoc === doc.id ? (() => {
+                        const ext = doc.name.match(/\.[A-Za-z0-9]+$/)?.[0] || '';
+                        const stem = ext ? doc.name.slice(0, -ext.length) : doc.name;
+                        return (
+                          <div className="flex items-center gap-0.5">
+                            <InlineRename
+                              value={stem}
+                              label="Document name"
+                              maxLength={180}
+                              onSave={(t) => { setRenamingDoc(null); renameDocument(doc, t + ext); }}
+                              onCancel={() => setRenamingDoc(null)}
+                              className="min-w-0 flex-1 -my-0.5 px-1.5 py-0.5 rounded-md border border-blue-500 bg-white dark:bg-gray-800 text-sm font-medium text-gray-900 dark:text-gray-100 ring-2 ring-blue-500/25 focus:outline-none"
+                            />
+                            {ext && <span className="text-sm text-gray-500 dark:text-gray-400 shrink-0">{ext}</span>}
+                          </div>
+                        );
+                      })() : (
+                        <FileTooltip text={doc.name}>
+                          <p className="text-sm font-medium text-gray-900 dark:text-gray-200 truncate cursor-default pr-5">
+                            {doc.name}
+                          </p>
+                        </FileTooltip>
+                      )}
                       <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{doc.chunks} chunks</p>
                     </div>
-                    
-                    <button onClick={() => setDeleteConfirmId(doc.id)} className="opacity-0 group-hover/doc:opacity-100 transition-opacity shrink-0 focus:outline-none">
-                      <Trash2 className="w-4 h-4 text-gray-400 hover:text-red-500" />
-                    </button>
+
+                    {renamingDoc !== doc.id && (
+                      <div className={`absolute right-2 top-2.5 ${docMenuFor === doc.id ? '' : 'opacity-0 group-hover/doc:opacity-100 focus-within:opacity-100'} transition-opacity`}>
+                        <ActionMenu
+                          label={`Options for ${doc.name}`}
+                          onOpenChange={(o) => setDocMenuFor(o ? doc.id : null)}
+                          buttonClassName="p-1 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          items={[
+                            { label: 'Rename', icon: Pencil, onSelect: () => setRenamingDoc(doc.id) },
+                            { label: 'View file', icon: Eye, onSelect: () => openViewer('file', doc) },
+                            { label: 'Show chunks', icon: Layers, onSelect: () => openViewer('chunks', doc) },
+                            { label: 'Delete', icon: Trash2, danger: true, onSelect: () => setDeleteConfirmId(doc.id) },
+                          ]}
+                        />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

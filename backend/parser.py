@@ -52,6 +52,7 @@ from lxml import etree
 from PIL import Image, ImageOps
 
 from . import limits
+from .pdf_lock import PDFIUM
 
 # ---------------------------------------------------------------------------
 # Sizes (characters). Prose is smaller for precise retrieval; code and tables keep whole units.
@@ -301,20 +302,7 @@ def _chunk_config(text: str, filename: str, ext: str):
 # ---------------------------------------------------------------------------
 # OCR (Tesseract)
 # ---------------------------------------------------------------------------
-# Apps opened from Finder/Start menu don't get the shell's PATH, so Homebrew's /opt/homebrew/bin is
-# invisible to them: look in the usual install locations explicitly.
-_TESSERACT_CANDIDATES = [
-    os.environ.get("TESSERACT_CMD", ""),
-    "/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract", "/usr/bin/tesseract",
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe", r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-]
-
-
-def tesseract_path():
-    found = shutil.which("tesseract")
-    if found:
-        return found
-    return next((c for c in _TESSERACT_CANDIDATES if c and os.path.isfile(c)), None)
+from .tesseract import tesseract_path  # noqa: E402  (shared with the engine's startup check)
 
 
 _TESSERACT = tesseract_path()
@@ -425,18 +413,21 @@ def _chunk_pdf(file_bytes: bytes, filename: str, progress=None):
     """
     report = progress or (lambda *a: None)
     try:
-        pdf = pdfium.PdfDocument(file_bytes)
+        with PDFIUM:
+            pdf = pdfium.PdfDocument(file_bytes)
     except Exception as e:
         raise ValueError(f"Failed to open this PDF: {e}")
     try:
-        total = len(pdf)
+        with PDFIUM:
+            total = len(pdf)
         pages = []
         for i in range(total):
-            page = pdf[i]
-            textpage = page.get_textpage()
-            pages.append(textpage.get_text_range().replace("\r\n", "\n").replace("\r", "\n"))
-            textpage.close()
-            page.close()
+            with PDFIUM:
+                page = pdf[i]
+                textpage = page.get_textpage()
+                pages.append(textpage.get_text_range().replace("\r\n", "\n").replace("\r", "\n"))
+                textpage.close()
+                page.close()
             if i % 25 == 0 or i == total - 1:
                 report("reading", i + 1, total)
 
@@ -453,9 +444,10 @@ def _chunk_pdf(file_bytes: bytes, filename: str, progress=None):
             with ThreadPoolExecutor(max_workers=OCR_WORKERS) as pool:
                 pending = {}
                 for i in weak:
-                    page = pdf[i]  # pdfium is not thread-safe: render here, OCR in the pool
-                    image = page.render(scale=scale, grayscale=True).to_pil()
-                    page.close()
+                    with PDFIUM:  # pdfium is not thread-safe: render here, OCR in the pool
+                        page = pdf[i]
+                        image = page.render(scale=scale, grayscale=True).to_pil()
+                        page.close()
                     pending[pool.submit(_ocr, image)] = i
                     if len(pending) >= OCR_WORKERS * 2:
                         done += _collect(pending, pages, wait_all=False)
@@ -464,7 +456,8 @@ def _chunk_pdf(file_bytes: bytes, filename: str, progress=None):
                     done += _collect(pending, pages, wait_all=False)
                     report("ocr", done, len(weak))
     finally:
-        pdf.close()
+        with PDFIUM:
+            pdf.close()
 
     if not any(p.strip() for p in pages):
         raise ValueError("Failed to extract text from PDF. Please check your file.")

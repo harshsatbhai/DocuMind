@@ -9,6 +9,7 @@ this is well under a second for tens of thousands of chunks.
 Each document records which embedding model made its vectors (e.g. "nvidia:nvidia/nemotron-3.5-embed-1b"
 or "ollama:nomic-embed-text"), so switching AI provider never mixes incompatible vectors.
 """
+import os
 import shutil
 import sqlite3
 import threading
@@ -16,7 +17,17 @@ import time
 import uuid
 from contextlib import contextmanager
 
-import numpy as np
+
+
+class _LazyNumpy:
+    """numpy loads on first use (search, saving vectors), not at engine start."""
+    def __getattr__(self, name):
+        import numpy
+        globals()["np"] = numpy
+        return getattr(numpy, name)
+
+
+np = _LazyNumpy()
 
 from .appdata import data_dir, images_dir
 
@@ -112,7 +123,7 @@ def init_db():
             c.execute("UPDATE messages SET chat_id=? WHERE session_id=? AND chat_id IS NULL", (chat_id, row["session_id"]))
 
 
-def _normalise(vectors) -> np.ndarray:
+def _normalise(vectors) -> "np.ndarray":
     arr = np.asarray(vectors, dtype=np.float32)
     norms = np.linalg.norm(arr, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
@@ -184,6 +195,71 @@ def delete_document(session_id, doc_id):
     with _write() as c:
         c.execute("DELETE FROM documents WHERE session_id=? AND doc_id=?", (session_id, doc_id))
     prune_images()
+    prune_files()
+
+
+# ---- original files, for the file viewer. Named by doc_id; removed with their document.
+def files_dir():
+    path = data_dir() / "files"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def save_original(doc_id, filename, data: bytes):
+    ext = "".join(ch for ch in os.path.splitext(filename)[1].lower() if ch.isalnum() or ch == ".")[:10]
+    path = files_dir() / f"{doc_id}{ext}"
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def load_original(doc_id):
+    for path in files_dir().glob(f"{doc_id}*"):
+        if path.name.endswith(".tmp"):
+            continue
+        return path.read_bytes()
+    return None
+
+
+def prune_files():
+    keep = {r[0] for r in _conn().execute("SELECT doc_id FROM documents")}
+    for path in files_dir().iterdir():
+        if path.name.split(".", 1)[0] not in keep:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def get_document(session_id, doc_id):
+    row = _conn().execute("SELECT doc_id, filename, chunks_count, size_bytes, created_at FROM documents "
+                          "WHERE session_id=? AND doc_id=?", (session_id, doc_id)).fetchone()
+    return dict(row) if row else None
+
+
+def rename_document(session_id, doc_id, new_name):
+    """Rename a document. Its excerpts start with "[Source: name ...]", which answers quote, so those change too."""
+    with _write() as c:
+        row = c.execute("SELECT filename FROM documents WHERE session_id=? AND doc_id=?", (session_id, doc_id)).fetchone()
+        if not row:
+            return False
+        old = row[0]
+        c.execute("UPDATE documents SET filename=? WHERE doc_id=?", (new_name, doc_id))
+        prefix = f"[Source: {old}"
+        c.execute("UPDATE chunks SET content = ? || substr(content, ?) WHERE doc_id=? AND substr(content, 1, ?) = ?",
+                  (f"[Source: {new_name}", len(prefix) + 1, doc_id, len(prefix), prefix))
+    return True
+
+
+def document_chunks(session_id, doc_id):
+    rows = _conn().execute("SELECT c.idx, c.content FROM chunks c JOIN documents d ON d.doc_id=c.doc_id "
+                           "WHERE d.session_id=? AND d.doc_id=? ORDER BY c.idx", (session_id, doc_id)).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
+def rename_chat(session_id, chat_id, title):
+    with _write() as c:
+        c.execute("UPDATE chats SET title=? WHERE session_id=? AND chat_id=?", (title, session_id, chat_id))
 
 
 def clear_session(session_id):
@@ -193,6 +269,7 @@ def clear_session(session_id):
         c.execute("DELETE FROM chats WHERE session_id=?", (session_id,))
         c.execute("DELETE FROM meta WHERE key='last_session' AND value=?", (session_id,))
     prune_images()
+    prune_files()
 
 
 def save_image(sha256, jpeg: bytes):
@@ -258,13 +335,14 @@ def chat_title(question: str, limit: int = 40) -> str:
     return cut.rstrip(" ,.;:?!") + "…"
 
 
-def add_messages(session_id, pairs, chat_id=None):
-    """Save messages to a chat. The chat is created on its first message and titled with the question."""
+def add_messages(session_id, pairs, chat_id=None, title=None):
+    """Save messages to a chat. The chat is created on its first message, titled with the question
+    (or the name the user gave it before asking)."""
     with _write() as c:
         now = time.time()
         if chat_id and not c.execute("SELECT 1 FROM chats WHERE chat_id=?", (chat_id,)).fetchone():
             first_q = next((content for role, content in pairs if role == "user"), "")
-            c.execute("INSERT INTO chats VALUES (?,?,?,?)", (chat_id, session_id, chat_title(first_q), now))
+            c.execute("INSERT INTO chats VALUES (?,?,?,?)", (chat_id, session_id, (title or "").strip()[:80] or chat_title(first_q), now))
         c.executemany("INSERT INTO messages (session_id, role, content, created_at, chat_id) VALUES (?,?,?,?,?)",
                       [(session_id, role, content, now + i * 1e-6, chat_id) for i, (role, content) in enumerate(pairs)])
         c.execute("INSERT OR REPLACE INTO meta VALUES ('last_session', ?)", (session_id,))
@@ -320,3 +398,4 @@ def delete_all():
         conn.execute("VACUUM")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     shutil.rmtree(data_dir() / "images", ignore_errors=True)
+    shutil.rmtree(data_dir() / "files", ignore_errors=True)
