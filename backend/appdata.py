@@ -159,7 +159,8 @@ def images_dir() -> Path:
 def delete_settings():
     """Remove saved settings, including the NVIDIA API key; defaults apply again."""
     with _lock:
-        for name in ("settings.json", "settings.tmp", "models.json", "models.tmp"):
+        for name in ("settings.json", "settings.tmp", "models.json", "models.tmp",
+                     "chosen_models.json", "chosen_models.tmp"):
             try:
                 (data_dir() / name).unlink()
             except FileNotFoundError:

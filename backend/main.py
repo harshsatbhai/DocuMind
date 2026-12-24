@@ -326,6 +326,7 @@ async def ollama_load(body: LoadIn):
     try:
         await run_in_threadpool(ollama_setup.load, url, model, body.category, context)
         replaced = await run_in_threadpool(ollama_setup.unload_replaced, url, model)
+        await run_in_threadpool(ollama_setup.choose, url, model)   # loaded again when DocuMind next opens
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except httpx.HTTPError:
@@ -333,13 +334,15 @@ async def ollama_load(body: LoadIn):
     return {"loaded": True, "replaced": replaced}
 
 
-@app.post("/ollama/load-saved")
-async def ollama_load_saved():
-    """Put the saved LLM, image model and embedding model in memory together (at app start)."""
+@app.post("/ollama/load-chosen")
+async def ollama_load_chosen():
+    """When DocuMind opens: load the models the user chose (loaded themselves) last time, so they are
+    ready together. First use: nothing is loaded; the user loads models in Settings."""
     _desktop_only()
     s = appdata.load_settings()
-    if s.get("provider") != "ollama":
-        return {"loaded": []}
+    chosen = ollama_setup.chosen_models()
+    if s.get("provider") != "ollama" or not chosen:
+        return {"loaded": [], "first_time": not chosen}
     url = _ollama_url()
     if not await run_in_threadpool(ollama_setup.version, url):
         return {"loaded": [], "running": False}
@@ -347,22 +350,29 @@ async def ollama_load_saved():
         have = await run_in_threadpool(ollama_setup.installed, url)
     except httpx.HTTPError:
         return {"loaded": [], "running": False}
-    chat = s.get("ollama_chat_model", "")
-    vision = s.get("ollama_vision_model", "same")
-    wanted = [(chat, "llm", int(s.get("ollama_context") or 8192)),
-              (s.get("ollama_embed_model", ""), "embedding", 0)]
-    if vision not in ("same", "off", "") and not ollama_setup.same_model(vision, chat):
-        wanted.insert(1, (vision, "vision", ai.VISION_CONTEXT))
-    done, problems = [], []
-    for model, category, ctx in wanted:
-        if not model or not any(ollama_setup.same_model(m, model) for m in have):
+    done, problems, seen = [], [], set()
+    for job in ollama_setup.CHOSEN_ORDER:
+        model = chosen.get(job)
+        if not model or model in seen:
             continue
+        seen.add(model)
+        if not any(ollama_setup.same_model(m, model) for m in have):
+            problems.append(f"{model}: no longer downloaded")
+            continue
+        # the same windows answers and photos use, so Ollama doesn't load a model twice
+        if job == "llm" or ollama_setup.same_model(model, s.get("ollama_chat_model", "")):
+            ctx = int(s.get("ollama_context") or 8192)
+        elif job == "vision":
+            ctx = ai.VISION_CONTEXT
+        else:
+            ctx = 8192
         try:
-            await run_in_threadpool(ollama_setup.load, url, model, category, ctx or 8192)
+            await run_in_threadpool(ollama_setup.load, url, model, job, ctx)
             done.append(model)
         except (RuntimeError, httpx.HTTPError) as e:
             problems.append(f"{model}: {e}")
     return {"loaded": done, "problems": problems, "running": True}
+
 
 @app.post("/ollama/unload")
 async def ollama_unload(body: LoadIn):
@@ -371,6 +381,7 @@ async def ollama_unload(body: LoadIn):
         await run_in_threadpool(ollama_setup.unload, _ollama_url(), _check_model(body.model))
     except httpx.HTTPError:
         raise HTTPException(status_code=503, detail="Can't reach Ollama. Is it running?")
+    ollama_setup.unchoose(body.model)      # unloaded by the user: not loaded automatically next time
     return {"unloaded": True}
 
 # ---- Uninstalling DocuMind: only models DocuMind downloaded (not on the computer before) are offered

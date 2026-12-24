@@ -171,7 +171,7 @@ def _prefix(cfg, texts, kind):
 def _ollama_embed(cfg, batch: list[str], attempts=None) -> list[list[float]]:
     """Ollama's own embed API: unlike its OpenAI-style one, it honours keep_alive."""
     body = {"model": cfg["embed_model"], "input": batch, "keep_alive": OLLAMA_KEEP_ALIVE, "truncate": True}
-    _used_models.add(cfg["embed_model"])
+    _keep(cfg["embed_model"])
     tries = attempts or cfg["attempts"]
     for n in range(tries):
         try:
@@ -194,14 +194,18 @@ def _ollama_embed(cfg, batch: list[str], attempts=None) -> list[list[float]]:
 
 
 def release_models(url: str = None):
-    """Free the memory of every model DocuMind loaded (called when DocuMind quits)."""
+    """DocuMind is quitting: unload every model it kept loaded in Ollama."""
     base = (url or load_settings().get("ollama_url") or "http://localhost:11434").rstrip("/")
     from . import ollama_setup
-    for model in list(_used_models | ollama_setup.loaded_by_documind):
-        try:
-            ollama_setup.unload(base, model)
-        except Exception:
-            pass
+    ollama_setup.release_kept(base)
+
+
+def _keep(model: str):
+    """This request asks Ollama to keep `model` loaded forever: note it, so quitting unloads it."""
+    if model and model not in _kept_here:
+        _kept_here.add(model)
+        from . import ollama_setup
+        ollama_setup.remember_kept(model)
 
 
 def embed(texts: list[str], kind: str = "passage", progress=None, settings=None, attempts=None) -> list[list[float]]:
@@ -246,15 +250,17 @@ _NO_THINK_SWITCH: set = set()   # Ollama models that reject "think" (e.g. Llama)
 
 
 # Ollama frees a model 5 minutes after its last request unless told otherwise, and each request
-# resets that timer. -1 keeps the model in memory until DocuMind unloads it (when it quits).
+# resets that timer. While DocuMind runs, -1 keeps its models loaded until the user unloads them in
+# Settings or DocuMind quits (it then unloads them; see release_models). Ollama's own default
+# keep-alive is never changed, so models loaded outside DocuMind behave as usual.
 OLLAMA_KEEP_ALIVE = -1
-_used_models: set = set()     # models DocuMind put in memory, released on quit (release_models)
+_kept_here: set = set()       # models this run already noted (saves rewriting the list on every answer)
 
 
 def _post_chat(cfg, body: dict):
     """POST to Ollama's /api/chat with thinking off, leaving it out for models that don't support it."""
     body.setdefault("keep_alive", OLLAMA_KEEP_ALIVE)
-    _used_models.add(body["model"])
+    _keep(body["model"])
     if body["model"] in _NO_THINK_SWITCH:
         body.pop("think", None)
     response = httpx.post(f"{cfg['url']}/api/chat", json=body, timeout=600)
@@ -308,7 +314,7 @@ def _ollama_stream(cfg, system_prompt: str, user_prompt: str):
         "stream": True, "think": False, "keep_alive": OLLAMA_KEEP_ALIVE,
         "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048},
     }
-    _used_models.add(body["model"])
+    _keep(body["model"])
     if body["model"] in _NO_THINK_SWITCH:
         body.pop("think", None)
     for attempt in range(2):

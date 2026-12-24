@@ -2660,8 +2660,8 @@ export default function App() {
           } catch { /* storage unavailable */ }
         }
         setEngineReady(true);
-        // Offline: put the saved LLM, image model and embedding model in memory together, in the background.
-        if (isDesktop && st.ok && st.data.provider === 'ollama') apiJson('/ollama/load-saved', { method: 'POST' }).catch(() => {});
+        // Offline: load the models the user chose last time (first use: none; they load models in Settings).
+        if (isDesktop && st.ok && st.data.provider === 'ollama') apiJson('/ollama/load-chosen', { method: 'POST' }).catch(() => {});
         // Look for a newer version a few seconds after start, so it never slows the launch.
         if (isDesktop) setTimeout(() => checkForUpdate().then(u => u && setUpdate(u)).catch(() => {}), 4000);
       } catch (err) {
@@ -2750,7 +2750,6 @@ export default function App() {
     if (ok) {
       setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }));
       setShowSettings(false);
-      if (data.provider === 'ollama') apiJson('/ollama/load-saved', { method: 'POST' }).catch(() => {});
       const which = data.provider === 'ollama' ? 'Now using offline AI on this computer.' : 'Now using online AI (NVIDIA).';
       const reindex = switched && documents.length ? ' Your documents are re-indexed for the new models when you ask your next question.' : '';
       showToast(`${which} No restart needed.${reindex}`, 'success');

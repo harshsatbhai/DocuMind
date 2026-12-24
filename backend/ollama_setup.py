@@ -357,8 +357,66 @@ def capabilities(url: str, model: str) -> list:
     return []
 
 
-LOAD_KEEP_ALIVE = -1      # loaded models stay in memory until DocuMind unloads them (on quit)
-loaded_by_documind: set = set()
+LOAD_KEEP_ALIVE = -1      # loaded models stay in memory until unloaded in Settings or DocuMind quits
+
+# Models DocuMind loaded with "stay loaded forever". Kept in a small file, so that if DocuMind
+# crashes instead of quitting, they are still unloaded the next time it quits.
+_kept_lock = threading.Lock()
+_kept_cache = None
+
+
+def _kept_file() -> Path:
+    from .appdata import data_dir
+    return data_dir() / "kept_models.json"
+
+
+def kept_models() -> set:
+    global _kept_cache
+    with _kept_lock:
+        if _kept_cache is None:
+            try:
+                _kept_cache = set(json.loads(_kept_file().read_text()))
+            except (OSError, ValueError):
+                _kept_cache = set()
+        return set(_kept_cache)
+
+
+def _save_kept(models: set):
+    global _kept_cache
+    _kept_cache = set(models)
+    try:
+        path = _kept_file()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(sorted(models)))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def remember_kept(model: str):
+    """A model was loaded (or used) with keep_alive -1: note it so quitting unloads it."""
+    if model in kept_models():
+        return
+    with _kept_lock:
+        _save_kept((_kept_cache or set()) | {model})
+
+
+def forget_kept(model: str):
+    with _kept_lock:
+        if _kept_cache is not None and model in _kept_cache:
+            _save_kept(_kept_cache - {model})
+
+
+def release_kept(url: str):
+    """DocuMind is quitting: unload every model it kept loaded, so Ollama's normal keep-alive
+    applies to anything loaded after it (DocuMind never changes Ollama's own settings)."""
+    for model in kept_models():
+        try:
+            unload(url, model)
+        except Exception:
+            pass
+    with _kept_lock:
+        _save_kept(set())
 
 
 def load(url: str, model: str, category: str, context: int) -> None:
@@ -371,7 +429,7 @@ def load(url: str, model: str, category: str, context: int) -> None:
         r = httpx.post(f"{base}/api/generate", json={"model": model, "keep_alive": LOAD_KEEP_ALIVE,
                                                      "options": {"num_ctx": int(context)}}, timeout=300)
     if r.status_code < 400:
-        loaded_by_documind.add(model)
+        remember_kept(model)
     if r.status_code == 404:
         raise RuntimeError(f"{model} isn't downloaded yet. Download it first.")
     if r.status_code >= 400:
@@ -383,6 +441,7 @@ def load(url: str, model: str, category: str, context: int) -> None:
 
 def unload(url: str, model: str) -> None:
     """Free a model's memory now."""
+    forget_kept(model)
     base = url.rstrip("/")
     r = httpx.post(f"{base}/api/generate", json={"model": model, "keep_alive": 0}, timeout=30)
     if r.status_code >= 400:   # embedding models don't generate text: unload through /api/embed
@@ -414,6 +473,49 @@ def jobs_of(url: str, model: str) -> set:
     if "vision" in caps:
         out.add("vision")
     return out
+
+
+# ---- the user's chosen models: loaded by them in Settings, loaded again when DocuMind next opens
+CHOSEN_ORDER = ("llm", "vision", "embedding")
+
+
+def _chosen_file() -> Path:
+    from .appdata import data_dir
+    return data_dir() / "chosen_models.json"
+
+
+def chosen_models() -> dict:
+    """{"llm": model, "vision": model, "embedding": model}: what the user last loaded for each job.
+    Empty on first use: nothing is loaded automatically until the user loads models themselves."""
+    try:
+        data = json.loads(_chosen_file().read_text())
+        return {k: v for k, v in data.items() if k in CHOSEN_ORDER and isinstance(v, str) and v}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _save_chosen(chosen: dict):
+    try:
+        path = _chosen_file()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(chosen, indent=1))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def choose(url: str, model: str):
+    """The user loaded `model`: it becomes their choice for every job it does."""
+    chosen = chosen_models()
+    for job in jobs_of(url, model):
+        chosen[job] = model
+    _save_chosen(chosen)
+
+
+def unchoose(model: str):
+    """The user unloaded `model`: don't load it automatically any more."""
+    chosen = chosen_models()
+    _save_chosen({job: m for job, m in chosen.items() if not same_model(m, model)})
 
 
 def unload_replaced(url: str, model: str) -> list:
