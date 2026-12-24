@@ -1,6 +1,8 @@
 import os
 import uuid
 import re
+import time
+import json
 import html
 import hmac
 import httpx
@@ -12,7 +14,7 @@ load_dotenv()
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from . import ai, appdata, archive, jobs, limits, models_list, ollama_setup, storage
@@ -543,26 +545,7 @@ async def upload_files(
 def list_jobs(session_id: str, job_ids: List[str] = Query(default=[])):
     return {"jobs": jobs.get(session_id, job_ids)}
 
-@app.post("/query")
-async def query(
-    session_id: str = Form(None),
-    question: str = Form(...),
-    doc_ids: List[str] = Form([]),
-    chat_id: str = Form(None),
-    chat_title: str = Form(None),
-):
-    context = ""
-    photos = []  # (filename, jpeg) the image model should look at again
-    
-    if session_id and doc_ids and len(doc_ids) > 0:
-        try:
-            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids)
-        except ai.AIError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        except Exception as e:
-            print(f"Search error: {e}")
-
-    system_prompt = """You are DocuMind, an intelligent AI document assistant. 
+ANSWER_SYSTEM_PROMPT = """You are DocuMind, an intelligent AI document assistant. 
 
 RULES FOR YOUR IDENTITY AND GENERAL CHAT:
 1. If the user asks "what can you do?" or similar broad questions about your capabilities, you must respond EXACTLY with the following structure, using the exact HTML tags provided:
@@ -620,10 +603,128 @@ Upload: Contracts, NDAs, Terms of Service.
 Query: "Does this NDA have a non-compete clause? If so, how long does it last?"
 """
 
-    user_prompt = f"""Context from uploaded documents (if any):
+
+def _user_prompt(context: str, question: str) -> str:
+    return f"""Context from uploaded documents (if any):
 {context if context else "No documents uploaded or selected."}
 
 User Input: {question}"""
+
+
+def _photo_prompt(photos, user_prompt: str) -> str:
+    names = "\n".join(f"{i + 1}. {name}" for i, (name, _) in enumerate(photos))
+    return (f"The images attached to this message are these files, in this order:\n{names}\n"
+            "Look at the images to answer. Excerpts marked 'image description' are earlier notes "
+            "about photos; trust what you see in the attached images over those notes. "
+            "Say which file each part of your answer comes from.\n" + PHOTO_ANSWER_GUIDE + "\n\n" + user_prompt)
+
+
+def _finish(raw: str, hider) -> str:
+    """The answer as shown: cleaned up, with hidden secrets restored (masked or real, per Settings)."""
+    final = clean_llm_response(raw)
+    if hider and hider.count:
+        final = hider.restore(final, appdata.load_settings()["secrets_in_answers"], html_escape=True)
+    return final
+
+
+_OPEN_THINK = re.compile(r"<think>.*$", re.S)
+_HALF_TAG = re.compile(r"<[^>]*$")
+_HALF_PLACEHOLDER = re.compile(r"\[[A-Z_]*\d*$")
+
+
+def _partial(raw: str, hider) -> str:
+    """An answer still being written, ready to show: finished parts cleaned like the final answer,
+    and nothing half-written that would flash (an open <think> block, a cut-off tag or placeholder)."""
+    text = ai._THINK.sub("", raw)
+    text = _OPEN_THINK.sub("", text)
+    text = _HALF_TAG.sub("", text)
+    if hider and hider.count:
+        text = _HALF_PLACEHOLDER.sub("", text)
+    return _finish(text, hider) if text.strip() else ""
+
+
+@app.post("/query/stream")
+async def query_stream(
+    session_id: str = Form(None),
+    question: str = Form(...),
+    doc_ids: List[str] = Form([]),
+    chat_id: str = Form(None),
+    chat_title: str = Form(None),
+):
+    """Like /query, but the answer streams as it is written (like ChatGPT): one JSON object per line,
+    {"type": "partial", "answer": "<the answer so far>"} several times a second, then
+    {"type": "done", "answer": "<final answer>"} or {"type": "error", "detail": "..."}."""
+    context, photos = "", []
+    retrieval_error = None
+    if session_id and doc_ids:
+        try:
+            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids)
+        except ai.AIError as e:
+            retrieval_error = str(e)
+        except Exception as e:
+            print(f"Search error: {e}")
+    user_prompt = _user_prompt(context, question)
+
+    def events():
+        line = lambda obj: json.dumps(obj) + "\n"
+        if retrieval_error:
+            yield line({"type": "error", "detail": retrieval_error})
+            return
+        try:
+            if photos:
+                # Questions about photos: the image model looks at them again (answered in one go).
+                raw = ai.answer_with_images(ANSWER_SYSTEM_PROMPT, _photo_prompt(photos, user_prompt), photos)
+                final = _finish(raw, getattr(raw, "redactor", None))
+            else:
+                pieces, hider = ai.chat_stream(ANSWER_SYSTEM_PROMPT, user_prompt)
+                raw, sent, last = "", "", 0.0
+                for piece in pieces:
+                    raw += piece
+                    now = time.monotonic()
+                    if now - last >= 0.05:          # at most ~20 updates a second
+                        shown = _partial(raw, hider)
+                        if shown and shown != sent:
+                            yield line({"type": "partial", "answer": shown})
+                            sent, last = shown, now
+                raw = ai._THINK.sub("", raw).strip()
+                if not raw:
+                    raise ai.AIError("The AI returned an empty answer. Try asking again.")
+                final = _finish(raw, hider)
+        except ai.AIError as e:
+            yield line({"type": "error", "detail": str(e)})
+            return
+        except Exception as e:
+            yield line({"type": "error", "detail": f"LLM failed: {e}"})
+            return
+        if session_id:
+            storage.add_messages(session_id, [("user", question), ("assistant", final)], chat_id, chat_title)
+        yield line({"type": "done", "answer": final})
+
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/query")
+async def query(
+    session_id: str = Form(None),
+    question: str = Form(...),
+    doc_ids: List[str] = Form([]),
+    chat_id: str = Form(None),
+    chat_title: str = Form(None),
+):
+    context = ""
+    photos = []  # (filename, jpeg) the image model should look at again
+    
+    if session_id and doc_ids and len(doc_ids) > 0:
+        try:
+            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids)
+        except ai.AIError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception as e:
+            print(f"Search error: {e}")
+
+    system_prompt = ANSWER_SYSTEM_PROMPT
+
+    user_prompt = _user_prompt(context, question)
 
     try:
         if photos:

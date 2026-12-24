@@ -1369,11 +1369,63 @@ function wrapWords(html, start, step) {
 
 const countWords = (html) => (String(html || '').replace(/<[^>]+>/g, ' ').match(/\S+/g) || []).length;
 
-// An answer as plain text. A new answer appears word by word; follow() keeps the newest words in view.
-function AnswerText({ html, animate, follow }) {
+// While an answer streams in, every new word fades in as it arrives. Each word remembers when it
+// first appeared, so re-drawing the answer (several times a second) never restarts or cuts a fade.
+const WORD_FADE_MS = 360;
+const NEW_WORD_GAP_MS = 22;    // words that arrive together still fade in one after another
+
+function liveWords(lines, births) {
+  const now = performance.now();
+  let i = 0;
+  let queued = Math.max(now, births.lastBirth || 0);
+  return lines.map((l) => {
+    if (l.gap) return l;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = l.html;
+    const walk = (node) => {
+      [...node.childNodes].forEach((child) => {
+        if (child.nodeType === Node.TEXT_NODE) {
+          const parts = child.textContent.split(/(\s+)/);
+          if (parts.length === 1 && !parts[0]) return;
+          const frag = document.createDocumentFragment();
+          parts.forEach((part) => {
+            if (!part) return;
+            if (/^\s+$/.test(part)) { frag.appendChild(document.createTextNode(part)); return; }
+            if (births.at[i] === undefined) {
+              queued += NEW_WORD_GAP_MS;
+              births.at[i] = queued - NEW_WORD_GAP_MS;
+              births.lastBirth = births.at[i];
+            }
+            const age = now - births.at[i];
+            const span = document.createElement('span');
+            span.dataset.w = String(i);
+            if (age < WORD_FADE_MS) {
+              span.className = 'answer-word';
+              span.style.animationDelay = `${Math.round(-age)}ms`;   // negative: continue a fade already under way
+            }
+            span.textContent = part;
+            frag.appendChild(span);
+            i += 1;
+          });
+          child.replaceWith(frag);
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          walk(child);
+        }
+      });
+    };
+    walk(tpl.content);
+    return { html: tpl.innerHTML };
+  });
+}
+
+// An answer as plain text. While it streams (live), new words fade in as they arrive; an answer that
+// arrives in one go (animate) appears word by word. follow() keeps the newest words in view.
+function AnswerText({ html, animate, live, follow }) {
   const lines = useMemo(() => answerLines(html), [html]);
   const ref = useRef(null);
+  const births = useRef({ at: [], lastBirth: 0 });
   const shown = useMemo(() => {
+    if (live) return liveWords(lines, births.current);
     if (!animate) return lines;
     const step = wordStep(countWords(html));
     let n = 0;
@@ -1383,10 +1435,16 @@ function AnswerText({ html, animate, follow }) {
       n = w.next;
       return { html: w.html };
     });
-  }, [lines, animate, html]);
-  // While words appear, keep the newest one in view (unless the user scrolled up).
+  }, [lines, animate, live, html]);
+  // Streaming: keep the newest word in view after every update.
   useEffect(() => {
-    if (!animate || !follow) return undefined;
+    if (!live || !follow) return;
+    const words = ref.current?.querySelectorAll('[data-w]');
+    if (words && words.length) follow(words[words.length - 1]);
+  }, [live, html]);
+  // Arrived in one go: follow the words as they appear.
+  useEffect(() => {
+    if (live || !animate || !follow) return undefined;
     const total = countWords(html);
     const step = wordStep(total);
     const t0 = performance.now();
@@ -1397,7 +1455,7 @@ function AnswerText({ html, animate, follow }) {
       if (at >= total - 1) clearInterval(timer);
     }, 120);
     return () => clearInterval(timer);
-  }, [animate, html]);
+  }, [animate, live, html]);
   return (
     <div ref={ref} className="chat-answer w-full text-[15px] leading-7 text-gray-800 dark:text-gray-200 [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:mt-1 [&_h3]:mb-1 [&_h4]:text-base [&_h4]:font-semibold [&_h4]:mt-1">
       {shown.map((l, i) => (l.gap
@@ -2518,7 +2576,7 @@ export default function App() {
   const lastMsg = messages[messages.length - 1];
   useEffect(() => {
     followAnswer.current = true;
-    if (lastMsg && lastMsg.animate) return;
+    if (lastMsg && (lastMsg.animate || lastMsg.live)) return;
     scrollToBottom();
   }, [messages.length, isTyping, activeChat.id]);
   const followLine = (el) => {
@@ -2959,26 +3017,71 @@ export default function App() {
     if (activeChat.customTitle && !activeChat.saved && activeChat.title) formData.append('chat_title', activeChat.title);
     selectedDocs.forEach(id => formData.append('doc_ids', id));
 
+    const answerId = `answer-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;   // never the question's id
+    const setAnswer = (fields) => setChats(prev => prev.map(c => {
+      if (c.id !== chatId) return c;
+      const exists = c.messages.some(m => m.id === answerId);
+      if (!exists && fields.content === undefined) return c;   // nothing arrived yet: nothing to update
+      const messages = exists
+        ? c.messages.map(m => (m.id === answerId ? { ...m, ...fields } : m))
+        : [...c.messages, { id: answerId, role: 'assistant', content: '', ...fields }];
+      return { ...c, messages };
+    }));
     try {
-      const res = await api('/query', { method: 'POST', body: formData });
-      const data = await res.json();
-
-      if (res.ok) {
-        const answerId = `msg-${Date.now()}`;
-        setChats(prev => prev.map(c => (c.id === chatId ? {
-          ...c,
-          saved: true,
-          title: c.title || chatTitle(text),
-          messages: [...c.messages, { id: answerId, role: 'assistant', content: data.answer, animate: true }],
-        } : c)));
-        // Once the lines have appeared, show the answer without the effect (e.g. after switching tabs).
-        const words = countWords(data.answer);
-        const revealMs = words * wordStep(words) + 600;
-        setTimeout(() => setChatMessages(chatId, prev => prev.map(m => (m.id === answerId ? { ...m, animate: false } : m))), revealMs);
-      } else {
-        showToast(`Query failed: ${data.detail}`, 'error');
+      // The answer streams in as the AI writes it (one JSON object per line).
+      const res = await api('/query/stream', { method: 'POST', body: formData });
+      if (!res.ok || !res.body) {
+        let detail = 'unknown error';
+        try { detail = (await res.json()).detail || detail; } catch { /* not JSON */ }
+        showToast(`Query failed: ${detail}`, 'error');
+        return;
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamed = false;
+      let finished = false;
+      const handle = (ev) => {
+        if (ev.type === 'partial') {
+          streamed = true;
+          setAnswer({ content: ev.answer, live: true });
+        } else if (ev.type === 'done') {
+          finished = true;
+          setChats(prev => prev.map(c => (c.id === chatId ? { ...c, saved: true, title: c.title || chatTitle(text) } : c)));
+          if (streamed) {
+            // Keep the fade going for the last words, then show the answer plainly.
+            setAnswer({ content: ev.answer, live: true });
+            setTimeout(() => setAnswer({ live: false }), WORD_FADE_MS + 200);
+          } else {
+            // Arrived in one go (questions about photos): show it word by word.
+            setAnswer({ content: ev.answer, animate: true });
+            const words = countWords(ev.answer);
+            setTimeout(() => setAnswer({ animate: false }), words * wordStep(words) + 600);
+          }
+        } else if (ev.type === 'error') {
+          finished = true;
+          if (streamed) setAnswer({ live: false });
+          showToast(`Query failed: ${ev.detail}`, 'error');
+        }
+      };
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buffer.indexOf('\n')) >= 0) {
+          const lineText = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (lineText) { try { handle(JSON.parse(lineText)); } catch { /* ignore a broken line */ } }
+        }
+      }
+      if (buffer.trim()) { try { handle(JSON.parse(buffer)); } catch { /* ignore */ } }
+      if (!finished) {
+        if (streamed) setAnswer({ live: false });
+        showToast('The answer stopped before it finished. Try asking again.', 'error');
       }
     } catch (err) {
+      setAnswer({ live: false });
       showToast("Error getting answer.", 'error');
     } finally {
       setPendingChats(prev => { const next = new Set(prev); next.delete(chatId); return next; });
@@ -3783,7 +3886,7 @@ export default function App() {
                         dangerouslySetInnerHTML={{ __html: msg.content.replace(/\n/g, '<br/>') }}
                       />
                     ) : (
-                      <AnswerText html={msg.content} animate={!!msg.animate} follow={followLine} />
+                      <AnswerText html={msg.content} animate={!!msg.animate} live={!!msg.live} follow={followLine} />
                     )}
                     
                     {msg.report && (
@@ -3815,7 +3918,7 @@ export default function App() {
                 </div>
               ))}
               
-              {isTyping && (
+              {isTyping && !(lastMsg && lastMsg.live) && (
                 <div className="h-7 flex items-center" role="status" aria-label="DocuMind is answering">
                   <span className="thinking-dot" />
                 </div>

@@ -8,6 +8,7 @@ Embedding is the slow part of indexing, so batches are sent several at a time an
 backoff on rate limits (429), server errors and dropped connections.
 """
 import base64
+import json
 import re
 import os
 import threading
@@ -251,9 +252,9 @@ _used_models: set = set()     # models DocuMind put in memory, released on quit 
 
 
 def _post_chat(cfg, body: dict):
+    """POST to Ollama's /api/chat with thinking off, leaving it out for models that don't support it."""
     body.setdefault("keep_alive", OLLAMA_KEEP_ALIVE)
     _used_models.add(body["model"])
-    """POST to Ollama's /api/chat with thinking off, leaving it out for models that don't support it."""
     if body["model"] in _NO_THINK_SWITCH:
         body.pop("think", None)
     response = httpx.post(f"{cfg['url']}/api/chat", json=body, timeout=600)
@@ -289,6 +290,77 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
             raise AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 8K window in Settings.")
         raise AIError(f"Ollama error {response.status_code}: {detail}")
     return _THINK.sub("", response.json().get("message", {}).get("content", "")).strip()
+
+
+def _ollama_error(cfg, status: int, detail: str) -> "AIError":
+    if status == 404:
+        return AIError(f"Model {cfg['chat_model']} isn't installed. Run: ollama pull {cfg['chat_model']}")
+    if "memory" in detail.lower():
+        return AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 8K window in Settings.")
+    return AIError(f"Ollama error {status}: {detail[:300]}")
+
+
+def _ollama_stream(cfg, system_prompt: str, user_prompt: str):
+    """Ollama's chat API with stream on: yields the answer's text piece by piece as it is written."""
+    body = {
+        "model": cfg["chat_model"],
+        "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+        "stream": True, "think": False, "keep_alive": OLLAMA_KEEP_ALIVE,
+        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048},
+    }
+    _used_models.add(body["model"])
+    if body["model"] in _NO_THINK_SWITCH:
+        body.pop("think", None)
+    for attempt in range(2):
+        try:
+            with httpx.stream("POST", f"{cfg['url']}/api/chat", json=body, timeout=httpx.Timeout(600, connect=10)) as r:
+                if r.status_code >= 400:
+                    detail = r.read().decode("utf-8", "replace")
+                    if r.status_code == 400 and "think" in detail.lower() and "think" in body and attempt == 0:
+                        _NO_THINK_SWITCH.add(body["model"])
+                        body.pop("think")
+                        continue
+                    raise _ollama_error(cfg, r.status_code, detail)
+                for line in r.iter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        part = json.loads(line)
+                    except ValueError:
+                        continue
+                    if part.get("error"):
+                        raise _ollama_error(cfg, 500, str(part["error"]))
+                    piece = (part.get("message") or {}).get("content") or ""
+                    if piece:
+                        yield piece
+                    if part.get("done"):
+                        return
+                return
+        except httpx.ConnectError as e:
+            raise AIError(f"Can't reach Ollama at {cfg['url']}. Is the Ollama app running?") from e
+        except httpx.TimeoutException as e:
+            raise AIError("Ollama took more than 10 minutes to answer. Try a smaller model or the 8K context window in Settings.") from e
+
+
+def chat_stream(system_prompt: str, user_prompt: str, settings=None):
+    """Like chat(), but the answer arrives piece by piece. Returns (pieces, redactor): pieces is an
+    iterator of text; redactor (online AI only, else None) restores hidden secrets in the answer."""
+    cfg = _config(settings)
+    if cfg["provider"] == "ollama":
+        return _ollama_stream(cfg, system_prompt, user_prompt), None
+    hider = redact.Redactor() if cfg["redact"] else None
+    if hider:
+        system_prompt, user_prompt = hider.redact(system_prompt), hider.redact(user_prompt)
+
+    def pieces():
+        stream = _with_retry(lambda: cfg["client"].chat.completions.create(
+            model=cfg["chat_model"],
+            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+            temperature=0.1, max_tokens=2048 + NVIDIA_REASONING_ROOM, stream=True), "Answering", cfg)
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                yield chunk.choices[0].delta.content
+    return pieces(), hider
 
 
 class Answer(str):
