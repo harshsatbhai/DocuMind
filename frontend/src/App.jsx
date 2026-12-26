@@ -75,6 +75,8 @@ const CONTEXT_OPTIONS = [
   { id: '16384', label: '16K tokens', note: 'reads all matching passages' },
   { id: '32768', label: '32K tokens', note: 'reads more of long documents, uses more memory' },
   { id: '65536', label: '64K tokens', note: 'reads about 75 pages at once; on 16 GB, set Vision to Same as LLM' },
+  { id: '131072', label: '128K tokens', note: 'reads about 150 pages at once; needs 32 GB of memory or more' },
+  { id: '262144', label: '256K tokens', note: 'reads about 300 pages at once; needs 64 GB of memory or more' },
 ];
 const estimateMemoryGB = (modelId, context) => {
   const c = MODEL_CATALOG.find(x => x.id === modelId && x.weights_gb);
@@ -275,7 +277,10 @@ const StepState = ({ done }) => done
   : <Circle className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" aria-label="To do" />;
 
 // Approximate download sizes (GB) for the setup checklist.
-const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'qwen3.5:9b': 6.6, 'qwen3.5:4b': 3.4, 'qwen3.5:2b': 2.7, 'gemma4:12b': 7.7, 'qwen3-vl:4b-thinking': 3.3 };
+const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'qwen3.5:9b': 6.6, 'qwen3.5:4b': 3.4, 'qwen3.5:2b': 2.7, 'gemma4:12b': 7.7, 'qwen3-vl:4b-thinking': 3.3,
+  'deepseek-r1:14b': 9, 'magistral:24b': 14, 'gpt-oss:20b': 14, 'gemma4:26b': 17, 'qwen3.5:27b': 17, 'gemma4:31b': 19.5, 'deepseek-r1:32b': 20,
+  'qwen3.5:35b': 22, 'deepseek-r1:70b': 43, 'gpt-oss:120b': 65, 'qwen3.5:122b': 81,
+  'qwen3-vl:2b-thinking': 1.9, 'qwen3-vl:8b-thinking': 6.2, 'qwen3-vl:30b-a3b-thinking': 20, 'qwen3-vl:32b-thinking': 21, 'qwen3-vl:235b-a22b-thinking': 143 };
 
 // Offline setup, without Terminal: 1. Download Ollama (or Start Ollama), 2. Download models.
 // DocuMind watches for Ollama by itself, and the models are downloaded by Ollama with progress.
@@ -609,7 +614,9 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         )}
       </div>
 
-      <ThinkingPicker value={form.thinking} onChange={v => setForm(f => ({ ...f, thinking: v }))} recommended="auto"
+      <ThinkingPicker value={form.thinking} recommended="auto"
+        onChange={v => { setForm(f => ({ ...f, thinking: v }));
+          apiJson('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thinking: v }) }).catch(() => {}); }}
         field="mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500" />
 
       <details className="text-xs text-gray-500 dark:text-gray-400">
@@ -1108,9 +1115,16 @@ function OllamaSettings({ form, setForm, onSaved }) {
   const recCtx = CONTEXT_OPTIONS.find(c => c.id === rec.ollama_context);
   const field = "mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
   const tag = (id, key) => id === saved[key] ? ' (default)' : (id === defaults[key] ? ' (recommended)' : '');
-  const optionText = (m, key) => `${m.label}${tag(m.id, key)}`;
+  const optionText = (m, key) => `${m.label}${m.min_ram_gb && ram && m.min_ram_gb > ram ? ` (needs ${m.min_ram_gb} GB of memory)` : ''}${tag(m.id, key)}`;
   const noteOf = (id) => { const n = catalogFind(id)?.note; return n && n !== 'added by you' ? ` (${n})` : ''; };
-  const needs16 = (id) => (catalogFind(id)?.min_ram_gb || 0) >= 16 ? ' Best with 16 GB of memory or more.' : '';
+  const needs16 = (id) => { const need = catalogFind(id)?.min_ram_gb || 0; return need >= 16 ? ` Best with ${need} GB of memory or more.` : ''; };
+  // Settings that need no loading save themselves (only the context window waits for Save).
+  const saveNow = async (changes) => {
+    const { ok, data } = await apiJson('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) })
+      .catch(() => ({ ok: false, data: {} }));
+    if (ok) { setSaved(prev => ({ ...prev, ...changes })); if (onSaved) onSaved(data); }
+    else setProblem(data.detail || "Couldn't save the setting.");
+  };
   const options = (cat, key, current) => {
     const list = inCategory(cat);
     const listed = list.filter(m => m.source !== 'user_added');
@@ -1217,16 +1231,22 @@ function OllamaSettings({ form, setForm, onSaved }) {
           </select>
           <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
             How much of your documents the LLM reads for each answer.
-            {form.ollama_context === '65536' && ' Bigger windows take longer to start answering when they are full.'}
+            {Number(form.ollama_context) >= 65536 && ' Bigger windows take longer to start answering when they are full.'}
+            {(() => {
+              const top = catalogFind(form.ollama_chat_model)?.max_context;
+              return top && top < Number(form.ollama_context)
+                ? ` ${catalogFind(form.ollama_chat_model).label} supports up to ${Math.round(top / 1024)}K, so DocuMind uses ${Math.round(top / 1024)}K.` : '';
+            })()}
+            {form.ollama_context !== saved.ollama_context && <span className="block mt-1 font-medium text-blue-600 dark:text-blue-400">Save to use the new window.</span>}
           </span>
         </label>
 
-        <ThinkingPicker field={field} value={form.thinking} onChange={v => set('thinking', v)}
+        <ThinkingPicker field={field} value={form.thinking} onChange={v => { set('thinking', v); saveNow({ thinking: v }); }}
           model={form.ollama_chat_model} recommended={(form.defaults || {}).thinking || 'auto'} />
 
         <ModelPicker title="Vision model" field={field}
           hint={`Reads photos without text and chart screenshots${visionModel ? noteOf(visionModel) : ''}.${visionModel ? needs16(visionModel) : ''}`}
-          value={visionValue} onChange={v => set('ollama_vision_model', v)}
+          value={visionValue} onChange={v => { set('ollama_vision_model', v); if (v === 'same' || v === 'off') saveNow({ ollama_vision_model: v }); }}
           options={<>
             {chatSees && <option value="same">Same as LLM{tag('same', 'ollama_vision_model')}</option>}
             {options('vision', 'ollama_vision_model', visionValue)}
@@ -2661,6 +2681,7 @@ export default function App() {
   const [docMenuFor, setDocMenuFor] = useState(null);
   const [viewing, setViewing] = useState(null);       // { kind: 'file' | 'chunks', doc, origin }
   const [aiReady, setAiReady] = useState(null);       // { ready, missing } while Settings is open
+  const [settingsSaved, setSettingsSaved] = useState(null);   // the settings as saved, to see what changed
   const [highlightDoc, setHighlightDoc] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     try { return localStorage.getItem('sidebarHidden') !== '1'; } catch { return true; }
@@ -2898,7 +2919,7 @@ export default function App() {
     setConfirmDeleteAll(false);
     const { ok, data } = await apiJson('/settings');
     const form = ok ? { ...data, nvidia_api_key: '' } : settingsForm;
-    if (ok) setSettingsForm(form);
+    if (ok) { setSettingsForm(form); setSettingsSaved(data); }
     setShowSettings(true);
     if (!firstTest && ok && (form.provider === 'ollama' || form.nvidia_key_set)) testSettings(form);
   };
@@ -2913,11 +2934,17 @@ export default function App() {
     const t = setInterval(check, 2500);
     return () => { alive = false; clearInterval(t); };
   }, [showSettings]);
-  const canCloseSettings = !isDesktop || !!(aiReady && aiReady.ready);
+  // Save is for the context window (and switching to or keying online AI); everything else saves itself.
+  // Settings close directly once the AI works, unless a new context window hasn't been saved yet.
+  const contextChanged = !!settingsForm && !!settingsSaved && settingsForm.provider === 'ollama'
+    && String(settingsForm.ollama_context) !== String(settingsSaved.ollama_context);
+  const providerChanged = !!settingsForm && !!settingsSaved && settingsForm.provider !== settingsSaved.provider;
+  const canSaveSettings = contextChanged || providerChanged || !!(settingsForm && settingsForm.nvidia_api_key);
+  const canCloseSettings = !contextChanged && (!isDesktop || !!(aiReady && aiReady.ready));
   const closeSettings = () => { if (canCloseSettings) setShowSettings(false); };
-  const closeHint = aiReady && !aiReady.ready
-    ? `To close without saving, first get ready: ${aiReady.missing.join(', ')}.`
-    : 'Checking whether the AI is ready…';
+  const closeHint = contextChanged
+    ? 'Save the new context window first.'
+    : (aiReady && !aiReady.ready ? `To close, first: ${aiReady.missing.join(', ')}.` : 'Checking whether the AI is ready…');
 
   const settingsPayload = (form = settingsForm) => {
     const body = { ...form };
@@ -2952,6 +2979,7 @@ export default function App() {
     setSettingsBusy(false);
     if (ok) {
       setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }));
+      setSettingsSaved(data);
       setShowSettings(false);
       const which = data.provider === 'ollama' ? 'Now using offline AI on this computer.' : 'Now using online AI (NVIDIA).';
       const reindex = switched && documents.length ? ' Your documents are re-indexed for the new models when you ask your next question.' : '';
@@ -3733,7 +3761,10 @@ export default function App() {
                                settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : 'qwen3-vl:4b-thinking') : settingsForm.ollama_vision_model,
                                settingsForm.ollama_embed_model || 'nomic-embed-text'])].filter(m => m && m !== 'off')} />
                 <OllamaSettings form={settingsForm} setForm={setSettingsForm}
-                                onSaved={(data) => setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }))} />
+                                onSaved={(data) => {
+                                  setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }));
+                                  setSettingsSaved(data);
+                                }} />
               </>
             )}
 
@@ -3751,7 +3782,8 @@ export default function App() {
                   Cancel
                 </button>
                 <button onClick={saveSettings}
-                        disabled={settingsBusy || (settingsForm.provider === 'nvidia' && !settingsForm.nvidia_key_set && !settingsForm.nvidia_api_key)}
+                        title={canSaveSettings ? undefined : 'Nothing to save: other changes save themselves.'}
+                        disabled={settingsBusy || !canSaveSettings || (settingsForm.provider === 'nvidia' && !settingsForm.nvidia_key_set && !settingsForm.nvidia_api_key)}
                         className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 focus:outline-none">
                   {settingsForm.provider === 'nvidia' ? 'Save and use online AI' : 'Save'}
                 </button>

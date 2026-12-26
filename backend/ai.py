@@ -41,6 +41,36 @@ _nvidia_vision_ok = {"model": None}           # the one that answered last (for 
 _nvidia_catalog = {"ids": None, "at": 0.0}    # NVIDIA's model list, refreshed every 6 hours
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 
+# ---- The LLM's window: DocuMind's setting, capped to the longest the model supports
+# (e.g. Magistral 24B: 39K). From DocuMind's list, or what Ollama reports for the model.
+_max_ctx_cache: dict = {}
+
+
+def model_max_context(url: str, model: str):
+    listed = models_list.max_context(model)
+    if listed:
+        return listed
+    if model not in _max_ctx_cache:
+        value = None
+        try:
+            r = httpx.post(f"{url.rstrip('/')}/api/show", json={"model": model}, timeout=5)
+            info = (r.json().get("model_info") or {}) if r.status_code == 200 else {}
+            value = next((int(v) for k, v in info.items() if k.endswith(".context_length") and isinstance(v, int)), None)
+        except (httpx.HTTPError, ValueError):
+            value = None
+        if value is None:
+            return None                       # Ollama unreachable: don't cache, try again next time
+        _max_ctx_cache[model] = value
+    return _max_ctx_cache[model]
+
+
+def effective_context(settings=None) -> int:
+    s = settings or appdata.load_settings()
+    wanted = int(s.get("ollama_context") or 16384)
+    top = model_max_context(s.get("ollama_url") or "http://localhost:11434", s.get("ollama_chat_model", ""))
+    return min(wanted, top) if top else wanted
+
+
 # ---- Thinking: models that can reason before answering (Qwen 3.5, Qwen3-VL Thinking, Nemotron...)
 THINK_ROOM = 4096      # extra tokens for the reasoning, on top of the answer's own budget
 
@@ -120,7 +150,7 @@ def _config(settings=None) -> dict:
             "provider": "ollama", "client": _client(base + "/v1", "ollama"),
             "embed_model": s["ollama_embed_model"], "chat_model": s["ollama_chat_model"],
             "batch": 32, "parallel": 2, "extra": None, "attempts": 2, "url": base,
-            "context": int(s.get("ollama_context") or 16384),
+            "context": effective_context(s),
             "vision_model": _ollama_vision_model(s),
             "redact": False,  # nothing leaves the computer
         }

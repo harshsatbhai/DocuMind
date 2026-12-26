@@ -29,6 +29,7 @@ CATEGORIES = ("llm", "vision", "embedding")
 # weights_gb: memory for the model itself; cache_per_1k_gb: extra memory per 1,000 tokens of window.
 # download_gb: approximate download size. min_ram_gb: smallest computer it runs well on.
 # vision: the LLM also reads images, so it can be its own image model.
+# max_context: the longest window the model supports (DocuMind's setting is capped to it).
 # query_prefix / passage_prefix: text the embedding model was trained to expect before each input.
 DOCUMIND_MODELS_LIST = [
     # ---- LLMs: thinking models only (they reason before answering when DocuMind's Thinking setting asks)
@@ -40,9 +41,42 @@ DOCUMIND_MODELS_LIST = [
      "note": "reads photos too, lightest", "download_gb": 2.7, "weights_gb": 2.7, "cache_per_1k_gb": 0.04, "min_ram_gb": 8},
     {"id": "gemma4:12b", "category": "llm", "label": "Gemma 4 12B", "vision": True, "thinking": True,
      "note": "reads photos too", "download_gb": 7.7, "weights_gb": 7.7, "cache_per_1k_gb": 0.10, "min_ram_gb": 16},
+    # bigger LLMs: for computers with more memory (min_ram_gb), largest last
+    {"id": "deepseek-r1:14b", "category": "llm", "label": "DeepSeek-R1 14B", "vision": False, "thinking": True, "max_context": 131072,
+     "note": "text only", "download_gb": 9.0, "weights_gb": 9.0, "cache_per_1k_gb": 0.19, "min_ram_gb": 24},
+    {"id": "magistral:24b", "category": "llm", "label": "Magistral 24B", "vision": False, "thinking": True, "max_context": 40960,
+     "note": "text only, 39K window at most", "download_gb": 14.0, "weights_gb": 14.0, "cache_per_1k_gb": 0.16, "min_ram_gb": 32},
+    {"id": "gpt-oss:20b", "category": "llm", "label": "gpt-oss 20B", "vision": False, "thinking": True, "max_context": 131072,
+     "note": "text only", "download_gb": 14.0, "weights_gb": 14.0, "cache_per_1k_gb": 0.05, "min_ram_gb": 24},
+    {"id": "gemma4:26b", "category": "llm", "label": "Gemma 4 26B", "vision": True, "thinking": True, "max_context": 262144,
+     "note": "reads photos too", "download_gb": 17.0, "weights_gb": 17.0, "cache_per_1k_gb": 0.1, "min_ram_gb": 32},
+    {"id": "qwen3.5:27b", "category": "llm", "label": "Qwen 3.5 27B", "vision": True, "thinking": True, "max_context": 262144,
+     "note": "reads photos too", "download_gb": 17.0, "weights_gb": 17.0, "cache_per_1k_gb": 0.1, "min_ram_gb": 32},
+    {"id": "gemma4:31b", "category": "llm", "label": "Gemma 4 31B", "vision": True, "thinking": True, "max_context": 262144,
+     "note": "reads photos too", "download_gb": 19.5, "weights_gb": 19.5, "cache_per_1k_gb": 0.2, "min_ram_gb": 36},
+    {"id": "deepseek-r1:32b", "category": "llm", "label": "DeepSeek-R1 32B", "vision": False, "thinking": True, "max_context": 131072,
+     "note": "text only", "download_gb": 20.0, "weights_gb": 20.0, "cache_per_1k_gb": 0.25, "min_ram_gb": 48},
+    {"id": "qwen3.5:35b", "category": "llm", "label": "Qwen 3.5 35B", "vision": True, "thinking": True, "max_context": 262144,
+     "note": "reads photos too, fast for its size", "download_gb": 22.0, "weights_gb": 22.0, "cache_per_1k_gb": 0.06, "min_ram_gb": 36},
+    {"id": "deepseek-r1:70b", "category": "llm", "label": "DeepSeek-R1 70B", "vision": False, "thinking": True, "max_context": 131072,
+     "note": "text only", "download_gb": 43.0, "weights_gb": 43.0, "cache_per_1k_gb": 0.31, "min_ram_gb": 96},
+    {"id": "gpt-oss:120b", "category": "llm", "label": "gpt-oss 120B", "vision": False, "thinking": True, "max_context": 131072,
+     "note": "text only", "download_gb": 65.0, "weights_gb": 65.0, "cache_per_1k_gb": 0.07, "min_ram_gb": 128},
+    {"id": "qwen3.5:122b", "category": "llm", "label": "Qwen 3.5 122B", "vision": True, "thinking": True, "max_context": 262144,
+     "note": "reads photos too", "download_gb": 81.0, "weights_gb": 81.0, "cache_per_1k_gb": 0.12, "min_ram_gb": 128},
     # ---- Vision models: thinking models only
     {"id": "qwen3-vl:4b-thinking", "category": "vision", "label": "Qwen3-VL 4B Thinking", "thinking": True,
      "note": "reasons about images", "download_gb": 3.3, "weights_gb": 3.3, "cache_per_1k_gb": 0.14, "min_ram_gb": 8},
+    {"id": "qwen3-vl:2b-thinking", "category": "vision", "label": "Qwen3-VL 2B Thinking", "thinking": True, "max_context": 262144,
+     "note": "lightest", "download_gb": 1.9, "weights_gb": 1.9, "cache_per_1k_gb": 0.11, "min_ram_gb": 8},
+    {"id": "qwen3-vl:8b-thinking", "category": "vision", "label": "Qwen3-VL 8B Thinking", "thinking": True, "max_context": 262144,
+     "note": "more detail", "download_gb": 6.2, "weights_gb": 6.2, "cache_per_1k_gb": 0.14, "min_ram_gb": 16},
+    {"id": "qwen3-vl:30b-a3b-thinking", "category": "vision", "label": "Qwen3-VL 30B Thinking", "thinking": True, "max_context": 262144,
+     "note": "fast for its size", "download_gb": 20.0, "weights_gb": 20.0, "cache_per_1k_gb": 0.09, "min_ram_gb": 36},
+    {"id": "qwen3-vl:32b-thinking", "category": "vision", "label": "Qwen3-VL 32B Thinking", "thinking": True, "max_context": 262144,
+     "note": "most detail", "download_gb": 21.0, "weights_gb": 21.0, "cache_per_1k_gb": 0.25, "min_ram_gb": 48},
+    {"id": "qwen3-vl:235b-a22b-thinking", "category": "vision", "label": "Qwen3-VL 235B Thinking", "thinking": True, "max_context": 262144,
+     "note": "largest", "download_gb": 143.0, "weights_gb": 143.0, "cache_per_1k_gb": 0.36, "min_ram_gb": 256},
     # ---- Embedding models
     {"id": "nomic-embed-text", "category": "embedding", "label": "Nomic Embed",
      "note": "fast, small", "download_gb": 0.3, "weights_gb": 0.3, "cache_per_1k_gb": 0.0, "min_ram_gb": 8,
@@ -122,6 +156,11 @@ def remove(model_id: str, category: str) -> bool:
             return False
         _save(kept)
         return True
+
+
+def max_context(model_id: str):
+    entry = find(model_id)
+    return int(entry["max_context"]) if entry and entry.get("max_context") else None
 
 
 def thinks(model_id: str) -> bool:

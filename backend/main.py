@@ -323,6 +323,9 @@ async def ollama_load(body: LoadIn):
     url = _ollama_url()
     settings = appdata.load_settings()
     context = body.context
+    top = ai.model_max_context(url, model)
+    if top and body.category != "embedding":
+        context = min(context, top)          # e.g. Magistral 24B supports 39K at most
     # The window must match what answers use, or Ollama loads the model a second time later.
     if body.category == "vision" and not ollama_setup.same_model(model, settings.get("ollama_chat_model", "")):
         context = ai.VISION_CONTEXT
@@ -374,7 +377,7 @@ async def ollama_load_chosen():
             continue
         # the same windows answers and photos use, so Ollama doesn't load a model twice
         if job == "llm" or ollama_setup.same_model(model, s.get("ollama_chat_model", "")):
-            ctx = int(s.get("ollama_context") or 16384)
+            ctx = ai.effective_context(s)
         elif job == "vision":
             ctx = ai.VISION_CONTEXT
         else:
@@ -848,7 +851,7 @@ def _part_chars() -> int:
     """Text per part: what fits in the window beside the note-taking instructions and the notes."""
     try:
         s = ai.load_settings()
-        tokens = 30000 if s.get("provider") == "nvidia" else int(s.get("ollama_context") or 16384)
+        tokens = 30000 if s.get("provider") == "nvidia" else ai.effective_context(s)
     except Exception:
         tokens = 16384
     return max(6000, min(30000, (tokens - 2600) * 3))
@@ -1203,7 +1206,7 @@ def _context_budget(think: bool = False, reserve: int = 0) -> int:
         s = ai.load_settings()
         if s.get("provider") == "nvidia":
             return 60000
-        tokens = int(s.get("ollama_context") or 16384)
+        tokens = ai.effective_context(s)
     except Exception:
         tokens = 16384
     room = 2048 + 1500 + (ai.THINK_ROOM if think else 0)
