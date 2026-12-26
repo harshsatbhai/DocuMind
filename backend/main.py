@@ -326,9 +326,13 @@ async def ollama_load(body: LoadIn):
     if body.category == "vision" and not ollama_setup.same_model(model, settings.get("ollama_chat_model", "")):
         context = ai.VISION_CONTEXT
     try:
+        await run_in_threadpool(ollama_setup.check_fits, url, model, context)
         await run_in_threadpool(ollama_setup.load, url, model, body.category, context)
+        await run_in_threadpool(ollama_setup.check_on_gpu, url, model, context)
         replaced = await run_in_threadpool(ollama_setup.unload_replaced, url, model)
         await run_in_threadpool(ollama_setup.choose, url, model)   # loaded again when DocuMind next opens
+    except ollama_setup.NotEnoughMemory as e:
+        raise HTTPException(status_code=409, detail=e.detail())
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except httpx.HTTPError:
@@ -358,7 +362,7 @@ async def ollama_load_chosen():
         have = await run_in_threadpool(ollama_setup.installed, url)
     except httpx.HTTPError:
         return {"loaded": [], "running": False}
-    done, problems, seen = [], [], set()
+    done, problems, seen, short = [], [], set(), None
     for job in ollama_setup.CHOSEN_ORDER:
         model = chosen.get(job)
         if not model or model in seen:
@@ -375,11 +379,16 @@ async def ollama_load_chosen():
         else:
             ctx = 8192
         try:
+            await run_in_threadpool(ollama_setup.check_fits, url, model, ctx)
             await run_in_threadpool(ollama_setup.load, url, model, job, ctx)
+            await run_in_threadpool(ollama_setup.check_on_gpu, url, model, ctx)
             done.append(model)
+        except ollama_setup.NotEnoughMemory as e:
+            problems.append(f"{model}: {e}")
+            short = short or e.detail()
         except (RuntimeError, httpx.HTTPError) as e:
             problems.append(f"{model}: {e}")
-    return {"loaded": done, "problems": problems, "running": True}
+    return {"loaded": done, "problems": problems, "running": True, "not_enough_memory": short}
 
 
 @app.post("/ollama/unload")
@@ -1047,7 +1056,7 @@ def delete_chat_route(session_id: str, chat_id: str):
 
 SUGGEST_PROMPT = """Write exactly 3 short questions a person would ask about the document excerpt below.
 Rules:
-1. Write every question in English, even if the document is in another language.
+1. Write every question in English.
 2. Each question has at most 7 words and ends with a question mark.
 3. Ask about the document's real content (names, numbers, topics), not about the file itself.
 4. Reply with the 3 questions only, one per line, with no numbering and nothing else."""
@@ -1074,6 +1083,54 @@ def _is_english(question: str) -> bool:
     return any(w in _ENGLISH_WORDS for w in words)
 
 
+# Common words of English and of other languages written in Latin letters (words they share with
+# English are left out). A document is English if English words outnumber any other language's.
+_EN_COMMON = _ENGLISH_WORDS | {
+    "a", "an", "it", "its", "be", "been", "with", "on", "at", "by", "from", "as", "or", "not", "but",
+    "they", "their", "we", "our", "you", "your", "he", "she", "his", "her", "if", "then", "than", "all",
+    "also", "about", "into", "more", "other", "such", "only", "may", "must", "each", "per", "total",
+    "date", "name", "amount", "number", "page", "report", "price", "year", "new", "use", "used",
+}
+_OTHER_COMMON = {
+    "es": {"el", "la", "los", "las", "del", "que", "y", "en", "por", "para", "con", "una", "uno", "es", "se",
+           "su", "sus", "al", "lo", "como", "más", "pero", "sus", "este", "esta", "son", "fecha", "total", "nombre"},
+    "fr": {"le", "la", "les", "des", "du", "et", "est", "une", "un", "pour", "dans", "que", "qui", "sur", "pas",
+           "avec", "au", "aux", "ce", "cette", "sont", "par", "plus", "nous", "vous", "date", "nom"},
+    "de": {"der", "die", "das", "und", "ist", "ein", "eine", "nicht", "mit", "auf", "für", "von", "zu", "den",
+           "dem", "des", "sich", "auch", "wird", "sind", "oder", "bei", "nach", "datum", "betrag"},
+    "pt": {"o", "os", "as", "da", "do", "das", "dos", "e", "em", "um", "uma", "para", "com", "não", "que",
+           "por", "mais", "como", "ao", "foi", "são", "data", "nome", "valor"},
+    "it": {"il", "lo", "gli", "della", "del", "dei", "delle", "e", "che", "di", "un", "una", "per", "con",
+           "non", "sono", "anche", "come", "alla", "nel", "data", "nome", "importo"},
+    "nl": {"de", "het", "een", "en", "van", "is", "dat", "niet", "met", "voor", "op", "zijn", "ook", "aan",
+           "naar", "bij", "worden", "datum", "bedrag"},
+}
+
+
+def _document_is_english(text: str) -> bool:
+    """Most letters Latin, and more common English words than common words of another language."""
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters or sum(ch.isascii() for ch in letters) / len(letters) < 0.85:
+        return False                    # Hindi, Chinese, Arabic, Russian... or accent-heavy text
+    words = re.findall(r"[^\W\d_]+", text.lower())
+    english = sum(w in _EN_COMMON for w in words)
+    other = max(sum(w in common for w in words) for common in _OTHER_COMMON.values())
+    return other < 3 or english >= other
+
+
+_STOP = _EN_COMMON | {"document", "file", "key", "main", "points", "list", "give", "tell", "show", "describe",
+                      "summarize", "summary", "explain", "mentioned", "listed", "included", "between", "most"}
+
+
+def _about_document(question: str, text: str) -> bool:
+    """The question names at least one thing in the document (a word, or its stem)."""
+    body = text.lower()
+    words = [w for w in re.findall(r"[a-z0-9][a-z0-9'-]+", question.lower()) if w not in _STOP and len(w) >= 3]
+    if not words:
+        return False
+    return any(w in body or (len(w) >= 6 and w[:5] in body) for w in words)
+
+
 def _parse_questions(text: str) -> list[str]:
     out = []
     for line in re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).splitlines():
@@ -1091,7 +1148,9 @@ async def suggest_questions(session_id: str = Form(...), doc_id: str = Form(...)
     chunks = [re.sub(r"^\[Source: [^\]]*\]\s*", "", c) for c in storage.first_chunks(session_id, doc_id)]
     excerpt = "\n\n".join(chunks)[:3000]
     if sum(ch.isalpha() for ch in excerpt) < 40:
-        return {"questions": []}
+        return {"questions": [], "reason": "empty"}
+    if not _document_is_english(excerpt):
+        return {"questions": [], "reason": "not_english"}
     questions = []
     for _ in range(2):    # one retry if the first reply had no usable English questions
         try:
@@ -1102,7 +1161,10 @@ async def suggest_questions(session_id: str = Form(...), doc_id: str = Form(...)
         hider = getattr(raw, "redactor", None)
         if hider and hider.count:
             text = hider.restore(text, "masked", html_escape=False)
-        questions = _parse_questions(text)
+        for q in _parse_questions(text):            # only questions about this document
+            if q not in questions and _about_document(q, excerpt):
+                questions.append(q)
+        questions = questions[:3]
         if len(questions) == 3:
             break
     if len(questions) < 3:

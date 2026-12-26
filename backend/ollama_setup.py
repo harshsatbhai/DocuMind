@@ -566,6 +566,7 @@ def loaded(url: str) -> list:
     r = httpx.get(f"{url.rstrip('/')}/api/ps", timeout=5)
     r.raise_for_status()
     return [{"model": _base(m.get("name") or m.get("model")), "size": m.get("size_vram") or m.get("size") or 0,
+             "total": m.get("size") or 0, "vram": m.get("size_vram") or 0,
              "expires_at": m.get("expires_at")} for m in r.json().get("models", [])]
 
 
@@ -659,7 +660,7 @@ def load(url: str, model: str, category: str, context: int) -> None:
     if r.status_code >= 400:
         detail = r.text[:200]
         if "memory" in detail.lower():
-            raise RuntimeError(f"Not enough free memory to load {model}. Unload another model or close some apps.")
+            raise NotEnoughMemory(model)
         raise RuntimeError(f"Ollama couldn't load {model}: {detail}")
 
 
@@ -742,29 +743,98 @@ def unchoose(model: str):
     _save_chosen({job: m for job, m in chosen.items() if not same_model(m, model)})
 
 
-def unload_replaced(url: str, model: str) -> list:
-    """Keep one model per job (LLM, vision, embedding) in memory. After `model` is loaded, unload any
-    other loaded model that shares a job with it and whose every job another loaded model now does.
-    A model still needed for one of its jobs stays (e.g. Qwen 3.5 reading images for a new LLM)."""
+def replaced_by(url: str, model: str, in_memory: list = None) -> list:
+    """The loaded models that loading `model` replaces: they share a job with it, and every job of
+    theirs is done by another loaded model once `model` is in. A model still needed for one of its
+    jobs stays (e.g. Qwen 3.5 reading images for a new LLM)."""
     mine = jobs_of(url, model)
-    removed = []
     if not mine:
-        return removed
-    current = {m["model"]: jobs_of(url, m["model"]) for m in loaded(url)}
+        return []
+    current = {m["model"]: jobs_of(url, m["model"]) for m in (in_memory if in_memory is not None else loaded(url))}
     current.setdefault(model, mine)
+    out = []
     for other in [m for m in current if not same_model(m, model)]:
         theirs = current.get(other) or set()
         if not theirs or not (theirs & mine):
             continue
         others = set().union(*[j for m, j in current.items() if m != other]) if len(current) > 1 else set()
         if theirs <= others:
-            try:
-                unload(url, other)
-                removed.append(other)
-                current.pop(other, None)
-            except httpx.HTTPError:
-                pass
+            out.append(other)
+            current.pop(other, None)
+    return out
+
+
+def unload_replaced(url: str, model: str) -> list:
+    """Keep one model per job (LLM, vision, embedding) in memory: after `model` is loaded, unload
+    the models it replaced."""
+    removed = []
+    for other in replaced_by(url, model):
+        try:
+            unload(url, other)
+            removed.append(other)
+        except httpx.HTTPError:
+            pass
     return removed
+
+
+# ---- "Not enough memory": checked before a model loads, and where Ollama put it after
+class NotEnoughMemory(RuntimeError):
+    def __init__(self, model: str, need: int = 0, have: int = 0, kind: str = ""):
+        self.model, self.need, self.have, self.kind = model, need, have, kind
+        super().__init__(f"Not enough memory to load {model}.")
+
+    def detail(self) -> dict:
+        from . import gpu_memory
+        return {"code": "not_enough_memory", "model": self.model, "kind": self.kind,
+                "message": "Choose different models or models with less parameters and try loading again.",
+                "need": gpu_memory.gb(self.need) if self.need else None,
+                "available": gpu_memory.gb(self.have) if self.have else None}
+
+
+_measured: dict = {}      # (model, window) -> memory Ollama really used, to estimate better next time
+
+
+def check_fits(url: str, model: str, context: int) -> None:
+    """Raise NotEnoughMemory if `model`, with the models that stay loaded beside it, needs more than
+    the GPU may use (or, without a GPU, more than the free memory)."""
+    from . import gpu_memory
+    in_memory = loaded(url)
+    if any(same_model(m["model"], model) for m in in_memory):
+        return                                   # already in memory
+    leaving = set(replaced_by(url, model, in_memory))
+    staying = [m for m in in_memory if m["model"] not in leaving]
+    size = installed_sizes(url).get(_base(model), 0)
+    need = _measured.get((_base(model), int(context))) or gpu_memory.needed(url, model, size, context)
+    room = gpu_memory.budget()
+    if room["bytes"] <= 0:
+        return                                   # couldn't tell: let Ollama decide
+    if room["gpu"]:
+        total = need + sum(m["total"] for m in staying)
+        if total > room["bytes"]:
+            raise NotEnoughMemory(model, total, room["bytes"], room["kind"])
+    else:
+        freed = sum(m["total"] for m in in_memory if m["model"] in leaving)
+        if need > room["bytes"] + freed:
+            raise NotEnoughMemory(model, need, room["bytes"] + freed, room["kind"])
+
+
+def check_on_gpu(url: str, model: str, context: int) -> None:
+    """After loading: on a GPU computer, Ollama runs whatever doesn't fit on the much slower CPU.
+    If that happened, unload it again and raise NotEnoughMemory."""
+    from . import gpu_memory
+    room = gpu_memory.budget()
+    now = loaded(url)
+    for m in now:
+        if same_model(m["model"], model) and m["total"]:
+            _measured[(_base(model), int(context))] = m["total"]
+            if room["gpu"] and m["vram"] < m["total"] * 0.99:
+                try:
+                    unload(url, model)
+                except httpx.HTTPError:
+                    pass
+                # what everything needed, and what the GPU really held
+                raise NotEnoughMemory(model, sum(x["total"] for x in now), sum(x["vram"] for x in now), room["kind"])
+            return
 
 
 def installed_sizes(url: str) -> dict:

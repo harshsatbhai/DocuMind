@@ -994,10 +994,51 @@ function UninstallFlow({ onClose }) {
   );
 }
 
+// Shown when the models to load need more memory than the GPU (or, without one, the computer) has.
+function NotEnoughMemoryModal({ info, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    ref.current?.focus();
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  const where = info.kind === 'cpu' ? 'free memory' : 'memory the GPU can use';
+  return createPortal(
+    <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50 backdrop-blur-sm px-4 modal-fade" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div role="alertdialog" aria-modal="true" aria-labelledby="nem-title" aria-describedby="nem-text"
+           className="bg-white dark:bg-gray-800 rounded-2xl p-6 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-gray-700 modal-pop">
+        <div className="flex items-center gap-3 mb-4 text-amber-600 dark:text-amber-400">
+          <AlertTriangle className="w-6 h-6 shrink-0" />
+          <h3 id="nem-title" className="text-lg font-semibold">Not enough memory</h3>
+        </div>
+        <p id="nem-text" className="text-sm text-gray-600 dark:text-gray-300">
+          Choose different models or models with less parameters and try loading again.
+        </p>
+        {info.need && info.available && (
+          <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">
+            {info.model ? <><span className="font-medium text-gray-700 dark:text-gray-200">{info.model}</span> with the models already loaded needs </> : 'These models need '}
+            about {info.need}; this computer has {info.available} of {where}.
+          </p>
+        )}
+        <div className="flex justify-end mt-6">
+          <button ref={ref} onClick={onClose}
+                  className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
+            OK
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+const isMemoryError = (detail) => detail && typeof detail === 'object' && detail.code === 'not_enough_memory';
+
 function OllamaSettings({ form, setForm, onSaved }) {
   const [catalog, setCatalog] = useState(null);          // {running, models, other_installed, loaded}
   const [busyModel, setBusyModel] = useState('');
   const [problem, setProblem] = useState('');
+  const [noMemory, setNoMemory] = useState(null);
   const [wizard, setWizard] = useState(false);
   // what's saved: shown as "(default)" in the lists; DocuMind's own pick is "(recommended)"
   const [saved, setSaved] = useState(() => ({ ollama_chat_model: form.ollama_chat_model, ollama_vision_model: form.ollama_vision_model,
@@ -1061,7 +1102,8 @@ function OllamaSettings({ form, setForm, onSaved }) {
     const { ok, data } = await apiJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, category, context: Number(category === 'vision' ? visionContext(form.low_memory) : form.ollama_context) }) })
       .catch(() => ({ ok: false, data: {} }));
-    if (!ok) setProblem(data.detail || "Couldn't reach Ollama. Is it running?");
+    if (!ok && isMemoryError(data.detail)) setNoMemory(data.detail);
+    else if (!ok) setProblem(data.detail || "Couldn't reach Ollama. Is it running?");
     await refresh();
     setBusyModel('');
   };
@@ -1102,6 +1144,10 @@ function OllamaSettings({ form, setForm, onSaved }) {
       body: JSON.stringify({ model: id, category, context: Number(category === 'vision' ? visionContext(form.low_memory) : form.ollama_context) }) })
       .catch(() => ({ ok: false, data: {} }));
     await refresh();
+    if (!load.ok && isMemoryError(load.data.detail)) {
+      setNoMemory(load.data.detail);
+      return { ok: false, message: `It's saved as your ${roleText}, but there isn't enough memory to load it.`, roleText };
+    }
     if (!load.ok) return { ok: false, message: `It's saved as your ${roleText}, but it couldn't be loaded: ${load.data.detail || "Ollama didn't answer."}`, roleText };
     return { ok: true, roleText };
   };
@@ -1121,6 +1167,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
 
   return (
     <div className="space-y-5 mb-4">
+      {noMemory && <NotEnoughMemoryModal info={noMemory} onClose={() => setNoMemory(null)} />}
       <div className="grid gap-4 sm:grid-cols-2">
         <ModelPicker title="LLM" field={field}
           hint={`Answers your questions${chatSees ? ' and reads photos' : ', text only'}.${needs16(form.ollama_chat_model)}`}
@@ -2524,6 +2571,7 @@ export default function App() {
   const isTyping = pendingChats.has(activeChat.id);
   const [chatToDelete, setChatToDelete] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
+  const [noMemory, setNoMemory] = useState(null);       // models chosen last time don't fit any more
   const [showDocsTable, setShowDocsTable] = useState(false);
   // Mac: the traffic lights hide in full screen, so the sidebar and search buttons move to the left edge.
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -2620,7 +2668,7 @@ export default function App() {
     try { if (activeChatId) localStorage.setItem('activeChat', activeChatId); } catch { /* storage unavailable */ }
   }, [activeChatId]);
   useEffect(() => {
-    try { if (suggest) localStorage.setItem('suggestedQuestions', JSON.stringify(suggest)); } catch { /* storage unavailable */ }
+    try { if (suggest && Array.isArray(suggest.questions)) localStorage.setItem('suggestedQuestions', JSON.stringify(suggest)); } catch { /* storage unavailable */ }
   }, [suggest]);
 
   // Cmd/Ctrl+K opens document search.
@@ -2743,12 +2791,17 @@ export default function App() {
           }
           try {
             const saved = JSON.parse(localStorage.getItem('suggestedQuestions') || 'null');
-            if (saved && saved.sessionId === ws.data.session_id && docs.some(d => d.id === saved.docId)) setSuggest(saved);
+            if (saved && saved.sessionId === ws.data.session_id && Array.isArray(saved.questions)
+                && (docs.some(d => d.id === saved.docId) || (saved.none && docs.length))) setSuggest(saved);
           } catch { /* storage unavailable */ }
         }
         setEngineReady(true);
         // Offline: load the models the user chose last time (first use: none; they load models in Settings).
-        if (isDesktop && st.ok && st.data.provider === 'ollama') apiJson('/ollama/load-chosen', { method: 'POST' }).catch(() => {});
+        if (isDesktop && st.ok && st.data.provider === 'ollama') {
+          apiJson('/ollama/load-chosen', { method: 'POST' })
+            .then(({ ok, data }) => { if (ok && data && data.not_enough_memory) setNoMemory(data.not_enough_memory); })
+            .catch(() => {});
+        }
         // Look for a newer version a few seconds after start, so it never slows the launch.
         if (isDesktop) setTimeout(() => checkForUpdate().then(u => u && setUpdate(u)).catch(() => {}), 4000);
       } catch (err) {
@@ -3006,8 +3059,16 @@ export default function App() {
           report: { title: `Couldn't analyze a .${ext} file`, error: `Uploading a .${ext} file failed: ${f.error}` },
         }]);
       });
+      // "Try asking" follows the last file of the upload; if that one couldn't be indexed (empty), none.
+      const lastJob = finished[finished.length - 1];
+      if (lastJob && lastJob.status === 'done' && lastJob.doc) {
+        const last = newDocs.find(d => d.id === lastJob.doc.doc_id);
+        if (last) suggestFor(data.session_id, last);
+      } else if (lastJob) {
+        suggestReq.current += 1;
+        setSuggest({ sessionId: data.session_id, docId: null, none: true, questions: [] });
+      }
       if (newDocs.length > 0) {
-        suggestFor(data.session_id, newDocs[newDocs.length - 1]);   // several files: only the last one
         const hidden = finished.reduce((n, j) => n + ((j.doc && j.doc.secrets_hidden) || 0), 0);
         const note = hidden ? ` ${hidden} password${hidden === 1 ? '' : 's'}, key${hidden === 1 ? '' : 's'} or card number${hidden === 1 ? '' : 's'} hidden from NVIDIA.` : '';
         const zips = data.archives || [];
@@ -3032,15 +3093,18 @@ export default function App() {
   // Ask the AI for 3 questions about a newly indexed document; keep the current ones if it fails.
   const suggestFor = async (sid, doc) => {
     const req = ++suggestReq.current;
+    // The previous questions fade out now; the new ones fade in when they're ready.
+    setSuggest({ sessionId: sid, docId: doc.id, questions: null });
     const form = new FormData();
     form.append('session_id', sid);
     form.append('doc_id', doc.id);
     try {
       const { ok, data } = await apiJson('/suggest', { method: 'POST', body: form });
-      if (ok && req === suggestReq.current && Array.isArray(data.questions)) {
-        setSuggest({ sessionId: sid, docId: doc.id, questions: data.questions });
-      }
-    } catch { /* keep the current questions */ }
+      if (req !== suggestReq.current) return;
+      setSuggest({ sessionId: sid, docId: doc.id, questions: ok && Array.isArray(data.questions) ? data.questions : [] });
+    } catch {
+      if (req === suggestReq.current) setSuggest({ sessionId: sid, docId: doc.id, questions: [] });
+    }
   };
 
   const triggerFilePicker = () => fileInputRef.current?.click();
@@ -3371,17 +3435,28 @@ export default function App() {
   };
 
   // "Try asking": questions about the newest document while it is indexed, otherwise DocuMind's own.
-  const targetQuestions = (suggest && documents.some(d => d.id === suggest.docId)) ? suggest.questions : DEFAULT_QUESTIONS;
+  // No documents: DocuMind's own questions. Otherwise only questions about the newest document (none
+  // for an empty or non-English one). null = still being written: the old ones fade out meanwhile.
+  const forNewest = !!suggest && (documents.some(d => d.id === suggest.docId) || (suggest.none && documents.length > 0));
+  const questionsLoading = forNewest && suggest.questions === null;
+  const targetQuestions = forNewest ? (suggest.questions || []) : DEFAULT_QUESTIONS;
   const targetKey = targetQuestions.join('\n');
   const [shownQuestions, setShownQuestions] = useState(DEFAULT_QUESTIONS);
   const [questionsFading, setQuestionsFading] = useState(false);
   useEffect(() => {
-    if (shownQuestions.join('\n') === targetKey) return undefined;
-    setQuestionsFading(true);
-    const t = setTimeout(() => { setShownQuestions(targetQuestions); setQuestionsFading(false); }, 260);
-    return () => clearTimeout(t);
+    if (shownQuestions.join('\n') === targetKey) { setQuestionsFading(false); return undefined; }
+    let raf1 = 0;
+    let raf2 = 0;
+    setQuestionsFading(true);                                  // fade the current ones out...
+    const t = setTimeout(() => {
+      setShownQuestions(targetQuestions);                      // ...swap while invisible...
+      raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => setQuestionsFading(false)); });   // ...fade in
+    }, shownQuestions.length ? 280 : 0);
+    return () => { clearTimeout(t); cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
   }, [targetKey]);
   const suggestedQuestions = shownQuestions;
+  // The row opens and closes smoothly (no jump) when questions appear or go away.
+  const questionsRowOpen = shownQuestions.length > 0 || questionsLoading || (targetQuestions.length > 0);
 
   const radius = 20;
   const circumference = 2 * Math.PI * radius;
@@ -3456,6 +3531,7 @@ export default function App() {
       })()}
 
       <TooltipLayer />
+      {noMemory && <NotEnoughMemoryModal info={noMemory} onClose={() => setNoMemory(null)} />}
 
       {viewing && viewing.kind === 'file' && (
         <FileViewer key={viewing.doc.id} doc={viewing.doc} sessionId={sessionId} origin={viewing.origin} onClosed={() => setViewing(null)} />
@@ -3874,7 +3950,7 @@ export default function App() {
               className="h-full overflow-y-auto pr-1 -mr-1 hide-scrollbar"
             >
               <div className="space-y-2 pb-6">
-                {documents.map((doc) => (
+                {[...documents].reverse().map((doc) => (
                   <div key={doc.id} id={`doc-${doc.id}`} className={`relative group/doc flex items-start gap-3 p-3 bg-white dark:bg-gray-900 border rounded-lg shadow-sm transition-[border-color,box-shadow] duration-500 ${highlightDoc === doc.id ? 'border-blue-500 ring-2 ring-blue-500/30' : 'border-gray-200 dark:border-gray-700'}`}>
                     <input 
                       type="checkbox" 
@@ -4093,10 +4169,21 @@ export default function App() {
 
           <div className="p-4 border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 shrink-0">
             <div className="max-w-4xl mx-auto w-full">
-              {suggestedQuestions.length > 0 && (
+              <div
+                aria-hidden={!questionsRowOpen}
+                className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none ${questionsRowOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
+              >
+              <div className="overflow-hidden min-h-0">
               <div className="flex items-center gap-2 mb-3 pb-1 min-w-0">
                 <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0">Try asking:</span>
-                <div className={`flex items-center gap-2 min-w-0 transition-[opacity,transform] duration-[260ms] ease-out ${questionsFading ? 'opacity-0 translate-y-0.5' : 'opacity-100 translate-y-0'}`}>
+                {questionsLoading && shownQuestions.length === 0 && (
+                  <div className="flex items-center gap-2 min-w-0" aria-label="Finding questions about the new document">
+                    {[132, 168, 120].map((w, i) => (
+                      <span key={i} style={{ width: w, animationDelay: `${i * 120}ms` }} className="h-[30px] rounded-full bg-gray-100 dark:bg-gray-800 animate-pulse" />
+                    ))}
+                  </div>
+                )}
+                <div className={`flex items-center gap-2 min-w-0 transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none ${questionsFading || shownQuestions.length === 0 ? 'opacity-0 translate-y-1' : 'opacity-100 translate-y-0'}`}>
                   {suggestedQuestions.map((q) => (
                     <button
                       key={q}
@@ -4110,7 +4197,8 @@ export default function App() {
                   ))}
                 </div>
               </div>
-              )}
+              </div>
+              </div>
 
               <div className="relative flex items-end">
                 <textarea
