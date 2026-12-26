@@ -63,6 +63,8 @@ VISION_CHOICES = ("same", "off", "qwen3-vl:4b-thinking")
 THINKING_CHOICES = ("auto", "on", "off")
 # Thinking depth: reasoning tokens a model may use before answering (Standard, Deep, Maximum).
 THINK_BUDGET_CHOICES = ("4096", "8192", "16384")
+# Vision model context window (a separate vision model; "Same as LLM" uses the LLM's window).
+VISION_CONTEXT_CHOICES = ("8192", "16384", "32768")
 # Lighter models suggested (with a warning in Settings) when the defaults are too heavy for this computer.
 LIGHT_MODELS = {"ollama_chat_model": "qwen3.5:4b", "ollama_context": "16384", "ollama_vision_model": "same"}
 
@@ -82,14 +84,15 @@ DEFAULT_SETTINGS = {
     #   Qwen3-VL 4B Thinking   reads photos, charts and pictures inside documents
     #   Nomic Embed            turns text into search vectors
     # 8 GB computers: Qwen 3.5 4B reads the images itself ("same"), so one model fits.
-    "ollama_embed_model": "nomic-embed-text",
+    "ollama_embed_model": "embeddinggemma:300m",   # more accurate search than Nomic, still small (0.6 GB)
     "ollama_chat_model": "qwen3.5:4b",
     "ollama_context": "16384",
     "ollama_vision_model": "same" if LOW_MEMORY else "qwen3-vl:4b-thinking",   # "same" = the LLM reads images; "off" = none
     # Thinking (models that can reason before answering): "auto" = only for questions that need it
     # (analyze, compare, calculate, check...), never while indexing; "on" = every question; "off" = never.
     "thinking": "auto",
-    "think_budget": "4096",           # Thinking depth: 4K (Standard), 8K (Deep), 16K (Maximum) reasoning tokens
+    "think_budget": "4096",
+    "ollama_vision_context": "8192",  # the vision model's window: 8K (default), 16K, 32K           # Thinking depth: 4K (Standard), 8K (Deep), 16K (Maximum) reasoning tokens
 }
 _lock = threading.Lock()
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,120}$")
@@ -107,6 +110,8 @@ def load_settings() -> dict:
         pass
     if not settings.get("nvidia_api_key"):
         settings["nvidia_api_key"] = os.environ.get("NVIDIA_API_KEY", "")
+    if str(settings.get("ollama_vision_context")) not in VISION_CONTEXT_CHOICES:
+        settings["ollama_vision_context"] = DEFAULT_SETTINGS["ollama_vision_context"]
     if str(settings.get("ollama_context")) not in CONTEXT_CHOICES:
         settings["ollama_context"] = DEFAULT_SETTINGS["ollama_context"]   # e.g. 8K, which is no longer offered
     return settings
@@ -132,6 +137,8 @@ def save_settings(changes: dict) -> dict:
             current["thinking"] = DEFAULT_SETTINGS["thinking"]
         if str(current.get("think_budget")) not in THINK_BUDGET_CHOICES:
             current["think_budget"] = DEFAULT_SETTINGS["think_budget"]
+        if str(current.get("ollama_vision_context")) not in VISION_CONTEXT_CHOICES:
+            current["ollama_vision_context"] = DEFAULT_SETTINGS["ollama_vision_context"]
         # "same", "off", or any Ollama model name (from DocuMind's Models List or added by the user)
         if current["ollama_vision_model"] not in VISION_CHOICES and not _MODEL_NAME.match(current["ollama_vision_model"]):
             current["ollama_vision_model"] = DEFAULT_SETTINGS["ollama_vision_model"]
@@ -161,7 +168,7 @@ def public_settings() -> dict:
         "ollama_chat_model": DEFAULT_SETTINGS["ollama_chat_model"],
         "ollama_context": DEFAULT_SETTINGS["ollama_context"],
         "ollama_vision_model": DEFAULT_SETTINGS["ollama_vision_model"]}
-    s["defaults"] = {k: DEFAULT_SETTINGS[k] for k in ("ollama_chat_model", "ollama_context", "ollama_vision_model", "ollama_embed_model", "thinking", "think_budget")}
+    s["defaults"] = {k: DEFAULT_SETTINGS[k] for k in ("ollama_chat_model", "ollama_context", "ollama_vision_model", "ollama_embed_model", "thinking", "think_budget", "ollama_vision_context")}
     return s
 
 

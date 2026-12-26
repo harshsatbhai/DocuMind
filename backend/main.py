@@ -138,6 +138,7 @@ class SettingsIn(BaseModel):
     ollama_vision_model: Optional[str] = None
     thinking: Optional[str] = None
     think_budget: Optional[str] = None
+    ollama_vision_context: Optional[str] = None
     nvidia_vision: Optional[str] = None
     redact_secrets: Optional[str] = None
     secrets_in_answers: Optional[str] = None
@@ -329,7 +330,7 @@ async def ollama_load(body: LoadIn):
         context = min(context, top)          # e.g. Magistral 24B supports 39K at most
     # The window must match what answers use, or Ollama loads the model a second time later.
     if body.category == "vision" and not ollama_setup.same_model(model, settings.get("ollama_chat_model", "")):
-        context = ai.VISION_CONTEXT
+        context = ai.vision_context(settings)
     try:
         await run_in_threadpool(ollama_setup.check_fits, url, model, context)
         await run_in_threadpool(ollama_setup.load, url, model, body.category, context)
@@ -380,7 +381,7 @@ async def ollama_load_chosen():
         if job == "llm" or ollama_setup.same_model(model, s.get("ollama_chat_model", "")):
             ctx = ai.effective_context(s)
         elif job == "vision":
-            ctx = ai.VISION_CONTEXT
+            ctx = ai.vision_context(s)
         else:
             ctx = 8192
         try:

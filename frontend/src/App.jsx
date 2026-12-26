@@ -46,11 +46,10 @@ const jobFraction = (job) => {
 const OLLAMA_CHAT_MODELS = [
   { id: 'qwen3.5:4b', label: 'Qwen 3.5 4B', note: 'thinks, reads photos too', weights: 3.4, cachePer1k: 0.05, sees: true, thinks: true },
   { id: 'qwen3.5:9b', label: 'Qwen 3.5 9B', note: 'thinks, reads photos too, for 16 GB or more', weights: 6.6, cachePer1k: 0.07, sees: true, thinks: true },
-  { id: 'qwen3.5:2b', label: 'Qwen 3.5 2B', note: 'thinks, reads photos too, lightest', weights: 2.7, cachePer1k: 0.04, sees: true, thinks: true },
   { id: 'gemma4:12b', label: 'Gemma 4 12B', note: 'thinks, reads photos too, for 16 GB or more', weights: 7.7, cachePer1k: 0.10, sees: true, thinks: true },
 ];
 // DocuMind's default local models (installed on first use). 8 GB computers: Qwen 3.5 4B reads images itself.
-const DEFAULT_LOCAL_MODELS = ['qwen3.5:4b', 'qwen3-vl:4b-thinking', 'nomic-embed-text'];
+const DEFAULT_LOCAL_MODELS = ['qwen3.5:4b', 'qwen3-vl:4b-thinking', 'embeddinggemma:300m'];
 // DocuMind's Models List, from the engine (GET /ollama/models). Until it arrives, the lists here are used.
 let MODEL_CATALOG = [];
 const setModelCatalog = (models) => { MODEL_CATALOG = models || []; };
@@ -70,7 +69,13 @@ const OLLAMA_VISION_MODELS = [
   { id: 'qwen3-vl:4b-thinking', label: 'Qwen3-VL 4B Thinking', note: 'reasons about images', weights: 3.3, cachePer1k: 0.14, thinks: true },
 ];
 // The image model's window: 4K on 8 GB computers (one photo per question), 8K otherwise.
-const visionContext = (lowMemory) => (lowMemory ? 4096 : 8192);
+// The vision model's own window (a separate vision model; "Same as LLM" uses the LLM's window).
+const visionContext = (form) => Number((form && form.ollama_vision_context) || 8192);
+const VISION_CONTEXT_OPTIONS = [
+  { id: '8192', label: '8K tokens', note: 'enough for one picture and its description' },
+  { id: '16384', label: '16K tokens', note: 'more room for questions about several photos' },
+  { id: '32768', label: '32K tokens', note: 'most room, uses more memory' },
+];
 const CONTEXT_OPTIONS = [
   { id: '16384', label: '16K tokens', note: 'reads all matching passages' },
   { id: '32768', label: '32K tokens', note: 'reads more of long documents, uses more memory' },
@@ -277,10 +282,10 @@ const StepState = ({ done }) => done
   : <Circle className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" aria-label="To do" />;
 
 // Approximate download sizes (GB) for the setup checklist.
-const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'qwen3.5:9b': 6.6, 'qwen3.5:4b': 3.4, 'qwen3.5:2b': 2.7, 'gemma4:12b': 7.7, 'qwen3-vl:4b-thinking': 3.3,
-  'deepseek-r1:14b': 9, 'magistral:24b': 14, 'gpt-oss:20b': 14, 'gemma4:26b': 17, 'qwen3.5:27b': 17, 'gemma4:31b': 19.5, 'deepseek-r1:32b': 20,
-  'qwen3.5:35b': 22, 'deepseek-r1:70b': 43, 'gpt-oss:120b': 65, 'qwen3.5:122b': 81,
-  'qwen3-vl:2b-thinking': 1.9, 'qwen3-vl:8b-thinking': 6.2, 'qwen3-vl:30b-a3b-thinking': 20, 'qwen3-vl:32b-thinking': 21, 'qwen3-vl:235b-a22b-thinking': 143 };
+const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'embeddinggemma:300m': 0.6, 'qwen3-embedding:0.6b': 0.6, 'mxbai-embed-large': 0.7,
+  'qwen3.5:4b': 3.4, 'qwen3.5:9b': 6.6, 'gemma4:12b': 7.7, 'deepseek-r1:14b': 9, 'magistral:24b': 14, 'gpt-oss:20b': 14,
+  'gemma4:26b': 17, 'qwen3.5:27b': 17, 'deepseek-r1:32b': 20, 'qwen3.5:35b': 22,
+  'qwen3-vl:2b-thinking': 1.9, 'qwen3-vl:4b-thinking': 3.3, 'qwen3-vl:8b-thinking': 6.2, 'qwen3-vl:30b-a3b-thinking': 20 };
 
 // Offline setup, without Terminal: 1. Download Ollama (or Start Ollama), 2. Download models.
 // DocuMind watches for Ollama by itself, and the models are downloaded by Ollama with progress.
@@ -513,6 +518,49 @@ const THINKING_OPTIONS = [
   { id: 'on', label: 'Always', note: 'thinks before every answer; slower' },
   { id: 'off', label: 'Off', note: 'answers straight away' },
 ];
+// Filter for the LLM list: all models, text-only models, or models that also read images.
+const LLM_FILTERS = [
+  { id: 'all', label: 'All models' },
+  { id: 'text', label: 'Text only' },
+  { id: 'image', label: 'Text + image' },
+];
+function LlmFilter({ value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const active = value !== 'all';
+  return (
+    <span ref={ref} className="relative inline-flex">
+      <button type="button" onClick={() => setOpen(o => !o)} aria-haspopup="menu" aria-expanded={open}
+              title={active ? `Showing: ${LLM_FILTERS.find(f => f.id === value).label}` : 'Filter models'}
+              className={`p-1 rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${active
+                ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800'}`}>
+        <Filter className="w-3.5 h-3.5" />
+      </button>
+      {open && (
+        <span role="menu" className="absolute left-0 top-full mt-1 z-20 w-40 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg p-1">
+          {LLM_FILTERS.map(f => (
+            <button key={f.id} type="button" role="menuitemradio" aria-checked={value === f.id}
+                    onClick={() => { onChange(f.id); setOpen(false); }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left font-normal transition-colors ${value === f.id
+                      ? 'text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/30' : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'}`}>
+              {f.label}
+              {value === f.id && <CheckCircle2 className="w-3.5 h-3.5" />}
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
 // Thinking depth: how many reasoning tokens an answer may use. Deeper needs a bigger window, because
 // the reasoning shares it with the document text (Deep from 32K, Maximum from 64K).
 const DEPTH_OPTIONS = [
@@ -521,7 +569,7 @@ const DEPTH_OPTIONS = [
   { id: '16384', label: 'Maximum', note: 'up to 16K reasoning tokens', window: 65536 },
 ];
 const kTokens = (n) => `${Math.round(n / 1024)}K`;
-function ThinkingPicker({ value, onChange, field, model, recommended, depth, onDepth, window: win }) {
+function ThinkingPicker({ value, onChange, field, model, recommended, depth, onDepth, window: win, pending }) {
   const able = !model || canThink(model);
   const fits = (o) => !win || win >= o.window;
   const wanted = DEPTH_OPTIONS.find(o => o.id === String(depth || '4096')) || DEPTH_OPTIONS[0];
@@ -555,6 +603,7 @@ function ThinkingPicker({ value, onChange, field, model, recommended, depth, onD
         {able
           ? 'The AI reasons before answering, for deeper analysis. Deeper thinking leaves less room for document text. Pictures are never thought about deeply while documents are indexed.'
           : `${model} can't think, so this has no effect. Choose a thinking LLM to use it.`}
+        {pending && <span className="block mt-1 font-medium text-blue-600 dark:text-blue-400">Save to apply this change.</span>}
       </span>
     </div>
   );
@@ -645,10 +694,8 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
       </div>
 
       <ThinkingPicker value={form.thinking} recommended="auto" window={0} depth={form.think_budget}
-        onDepth={v => { setForm(f => ({ ...f, think_budget: v }));
-          apiJson('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ think_budget: v }) }).catch(() => {}); }}
-        onChange={v => { setForm(f => ({ ...f, thinking: v }));
-          apiJson('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thinking: v }) }).catch(() => {}); }}
+        onDepth={v => setForm(f => ({ ...f, think_budget: v }))}
+        onChange={v => setForm(f => ({ ...f, thinking: v }))}
         field="mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500" />
 
       <details className="text-xs text-gray-500 dark:text-gray-400">
@@ -667,11 +714,11 @@ const CATEGORY_NAME = { llm: 'LLM', vision: 'Vision model', embedding: 'Embeddin
 const SETTING_KEY = { llm: 'ollama_chat_model', vision: 'ollama_vision_model', embedding: 'ollama_embed_model' };
 
 // One model picker: the dropdown, what's in memory, and Load / Unload.
-function ModelPicker({ title, hint, value, onChange, options, status, onLoad, onUnload, busy, extra, field }) {
+function ModelPicker({ title, hint, value, onChange, options, status, onLoad, onUnload, busy, extra, field, titleExtra }) {
   return (
     <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium text-gray-800 dark:text-gray-200">{title}</span>
+        <span className="flex items-center gap-1.5 text-sm font-medium text-gray-800 dark:text-gray-200">{title}{titleExtra}</span>
         {status}
       </div>
       <select className={field} value={value} onChange={e => onChange(e.target.value)} aria-label={title}>
@@ -1114,7 +1161,9 @@ function OllamaSettings({ form, setForm, onSaved }) {
   const [wizard, setWizard] = useState(false);
   // what's saved: shown as "(default)" in the lists; DocuMind's own pick is "(recommended)"
   const [saved, setSaved] = useState(() => ({ ollama_chat_model: form.ollama_chat_model, ollama_vision_model: form.ollama_vision_model,
-    ollama_embed_model: form.ollama_embed_model, ollama_context: form.ollama_context }));
+    ollama_embed_model: form.ollama_embed_model, ollama_context: form.ollama_context, ollama_vision_context: form.ollama_vision_context,
+    thinking: form.thinking, think_budget: form.think_budget }));
+  const [llmFilter, setLlmFilter] = useState('all');
   const set = (key, value) => setForm(f => ({ ...f, [key]: value }));
   const rec = form.recommended || {};
   const ram = form.ram_gb || 0;
@@ -1141,7 +1190,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
   const need = estimateMemoryGB(form.ollama_chat_model, form.ollama_context);
   const tooHeavy = ram > 0 && need !== null && need > ram - 3.5;
   const chatLabel = (catalogFind(form.ollama_chat_model)?.label) || form.ollama_chat_model;
-  const visionNeed = visionModel ? estimateMemoryGB(visionModel, visionContext(form.low_memory)) : null;
+  const visionNeed = visionModel ? estimateMemoryGB(visionModel, visionContext(form)) : null;
   const visionTooHeavy = ram > 0 && visionNeed !== null && visionNeed > ram - 3.5;
   const ctx = CONTEXT_OPTIONS.find(c => c.id === form.ollama_context);
   const recCtx = CONTEXT_OPTIONS.find(c => c.id === rec.ollama_context);
@@ -1157,11 +1206,14 @@ function OllamaSettings({ form, setForm, onSaved }) {
     if (ok) { setSaved(prev => ({ ...prev, ...changes })); if (onSaved) onSaved(data); }
     else setProblem(data.detail || "Couldn't save the setting.");
   };
-  const options = (cat, key, current) => {
-    const list = inCategory(cat);
+  const options = (cat, key, current, show = 'all') => {
+    const kind = (m) => (seesImages(m.id) ? 'image' : 'text');
+    const list = inCategory(cat)
+      .filter(m => show === 'all' || kind(m) === show || m.id === current)
+      .slice().sort((x, y) => cat === 'llm' ? ((x.download_gb || 0) - (y.download_gb || 0) || x.label.localeCompare(y.label)) : 0);
     const listed = list.filter(m => m.source !== 'user_added');
     const added = list.filter(m => m.source === 'user_added');
-    const missing = current && !list.some(m => m.id === current) && !['same', 'off'].includes(current);
+    const missing = current && !inCategory(cat).some(m => m.id === current) && !['same', 'off'].includes(current);
     return (
       <>
         {listed.map(m => <option key={m.id} value={m.id}>{optionText(m, key)}</option>)}
@@ -1179,7 +1231,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
   const act = async (path, model, category) => {
     setBusyModel(model); setProblem('');
     const { ok, data } = await apiJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, category, context: Number(category === 'vision' ? visionContext(form.low_memory) : form.ollama_context) }) })
+      body: JSON.stringify({ model, category, context: Number(category === 'vision' ? visionContext(form) : form.ollama_context) }) })
       .catch(() => ({ ok: false, data: {} }));
     if (!ok && isMemoryError(data.detail)) setNoMemory(data.detail);
     else if (!ok) setProblem(data.detail || "Couldn't reach Ollama. Is it running?");
@@ -1220,7 +1272,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
     if (onSaved) onSaved(put.data);
     const category = added.includes('embedding') ? 'embedding' : (added.includes('llm') ? 'llm' : 'vision');
     const load = await apiJson('/ollama/load', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: id, category, context: Number(category === 'vision' ? visionContext(form.low_memory) : form.ollama_context) }) })
+      body: JSON.stringify({ model: id, category, context: Number(category === 'vision' ? visionContext(form) : form.ollama_context) }) })
       .catch(() => ({ ok: false, data: {} }));
     await refresh();
     if (!load.ok && isMemoryError(load.data.detail)) {
@@ -1247,56 +1299,77 @@ function OllamaSettings({ form, setForm, onSaved }) {
   return (
     <div className="space-y-5 mb-4">
       {noMemory && <NotEnoughMemoryModal info={noMemory} onClose={() => setNoMemory(null)} />}
-      <div className="grid gap-4 sm:grid-cols-2">
-        <ModelPicker title="LLM" field={field}
-          hint={`Answers your questions${chatSees ? ' and reads photos' : ', text only'}.${needs16(form.ollama_chat_model)}`}
-          value={form.ollama_chat_model} onChange={chooseLLM}
-          options={options('llm', 'ollama_chat_model', form.ollama_chat_model)}
-          status={<MemoryStatus entry={entryFor(form.ollama_chat_model, 'llm')} />}
-          extra={removeLink(form.ollama_chat_model, 'llm')}
-          busy={busyModel === form.ollama_chat_model} {...loadButtons(form.ollama_chat_model, 'llm')} />
+      <div className="grid gap-4 sm:grid-cols-2 items-start">
+        {/* Left: the models */}
+        <div className="space-y-4">
+          <ModelPicker title="LLM" field={field}
+            titleExtra={<LlmFilter value={llmFilter} onChange={setLlmFilter} />}
+            hint={`Answers your questions${chatSees ? ' and reads photos' : ', text only'}.${needs16(form.ollama_chat_model)}`}
+            value={form.ollama_chat_model} onChange={chooseLLM}
+            options={options('llm', 'ollama_chat_model', form.ollama_chat_model, llmFilter)}
+            status={<MemoryStatus entry={entryFor(form.ollama_chat_model, 'llm')} />}
+            extra={removeLink(form.ollama_chat_model, 'llm')}
+            busy={busyModel === form.ollama_chat_model} {...loadButtons(form.ollama_chat_model, 'llm')} />
 
-        <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-          <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Context window</span>
-          <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
-            {CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}: {c.note}{tag(c.id, 'ollama_context')}</option>)}
-          </select>
-          <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
-            How much of your documents the LLM reads for each answer.
-            {Number(form.ollama_context) >= 65536 && ' Bigger windows take longer to start answering when they are full.'}
-            {(() => {
-              const top = catalogFind(form.ollama_chat_model)?.max_context;
-              return top && top < Number(form.ollama_context)
-                ? ` ${catalogFind(form.ollama_chat_model).label} supports up to ${Math.round(top / 1024)}K, so DocuMind uses ${Math.round(top / 1024)}K.` : '';
-            })()}
-            {form.ollama_context !== saved.ollama_context && <span className="block mt-1 font-medium text-blue-600 dark:text-blue-400">Save to use the new window.</span>}
-          </span>
-        </label>
+          <ModelPicker title="Vision model" field={field}
+            hint={`Reads photos without text and chart screenshots${visionModel ? noteOf(visionModel) : ''}.${visionModel ? needs16(visionModel) : ''}`}
+            value={visionValue} onChange={v => { set('ollama_vision_model', v); if (v === 'same' || v === 'off') saveNow({ ollama_vision_model: v }); }}
+            options={<>
+              {chatSees && <option value="same">Same as LLM{tag('same', 'ollama_vision_model')}</option>}
+              {options('vision', 'ollama_vision_model', visionValue)}
+              <option value="off">Off (only read text in images)</option>
+            </>}
+            status={<MemoryStatus entry={visionModel ? entryFor(visionModel, 'vision') : null} sameAs={visionValue === 'same'} />}
+            extra={visionModel ? removeLink(visionModel, 'vision') : null}
+            busy={busyModel === visionModel} {...(visionModel ? loadButtons(visionModel, 'vision') : {})} />
 
-        <ThinkingPicker field={field} value={form.thinking} onChange={v => { set('thinking', v); saveNow({ thinking: v }); }}
-          depth={form.think_budget} onDepth={v => { set('think_budget', v); saveNow({ think_budget: v }); }}
-          window={Math.min(Number(saved.ollama_context || form.ollama_context), catalogFind(form.ollama_chat_model)?.max_context || Infinity)}
-          model={form.ollama_chat_model} recommended={(form.defaults || {}).thinking || 'auto'} />
+          <ModelPicker title="Embedding model" field={field}
+            hint={`Finds the right passages${noteOf(form.ollama_embed_model)}. Changing it re-indexes your documents on your next question.`}
+            value={form.ollama_embed_model || 'embeddinggemma:300m'} onChange={v => set('ollama_embed_model', v)}
+            options={options('embedding', 'ollama_embed_model', form.ollama_embed_model)}
+            status={<MemoryStatus entry={entryFor(form.ollama_embed_model, 'embedding')} />}
+            extra={removeLink(form.ollama_embed_model, 'embedding')}
+            busy={busyModel === form.ollama_embed_model} {...loadButtons(form.ollama_embed_model, 'embedding')} />
+        </div>
 
-        <ModelPicker title="Vision model" field={field}
-          hint={`Reads photos without text and chart screenshots${visionModel ? noteOf(visionModel) : ''}.${visionModel ? needs16(visionModel) : ''}`}
-          value={visionValue} onChange={v => { set('ollama_vision_model', v); if (v === 'same' || v === 'off') saveNow({ ollama_vision_model: v }); }}
-          options={<>
-            {chatSees && <option value="same">Same as LLM{tag('same', 'ollama_vision_model')}</option>}
-            {options('vision', 'ollama_vision_model', visionValue)}
-            <option value="off">Off (only read text in images)</option>
-          </>}
-          status={<MemoryStatus entry={visionModel ? entryFor(visionModel, 'vision') : null} sameAs={visionValue === 'same'} />}
-          extra={visionModel ? removeLink(visionModel, 'vision') : null}
-          busy={busyModel === visionModel} {...(visionModel ? loadButtons(visionModel, 'vision') : {})} />
+        {/* Right: windows and thinking (these need Save) */}
+        <div className="space-y-4">
+          <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+            <span className="text-sm font-medium text-gray-800 dark:text-gray-200">LLM context window</span>
+            <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
+              {CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}: {c.note}{tag(c.id, 'ollama_context')}</option>)}
+            </select>
+            <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
+              How much of your documents the LLM reads for each answer.
+              {Number(form.ollama_context) >= 65536 && ' Bigger windows take longer to start answering when they are full.'}
+              {(() => {
+                const top = catalogFind(form.ollama_chat_model)?.max_context;
+                return top && top < Number(form.ollama_context)
+                  ? ` ${catalogFind(form.ollama_chat_model).label} supports up to ${Math.round(top / 1024)}K, so DocuMind uses ${Math.round(top / 1024)}K.` : '';
+              })()}
+              {String(form.ollama_context) !== String(saved.ollama_context) && <span className="block mt-1 font-medium text-blue-600 dark:text-blue-400">Save to apply this change.</span>}
+            </span>
+          </label>
 
-        <ModelPicker title="Embedding model" field={field}
-          hint={`Finds the right passages${noteOf(form.ollama_embed_model)}. Changing it re-indexes your documents on your next question.`}
-          value={form.ollama_embed_model || 'nomic-embed-text'} onChange={v => set('ollama_embed_model', v)}
-          options={options('embedding', 'ollama_embed_model', form.ollama_embed_model)}
-          status={<MemoryStatus entry={entryFor(form.ollama_embed_model, 'embedding')} />}
-          extra={removeLink(form.ollama_embed_model, 'embedding')}
-          busy={busyModel === form.ollama_embed_model} {...loadButtons(form.ollama_embed_model, 'embedding')} />
+          <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+            <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Vision model context window</span>
+            <select className={field} value={String(form.ollama_vision_context || '8192')} onChange={e => set('ollama_vision_context', e.target.value)}>
+              {VISION_CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}: {c.note}{c.id === '8192' ? ' (default)' : ''}</option>)}
+            </select>
+            <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
+              {visionValue === 'same'
+                ? 'The LLM reads the images, so it uses the LLM context window instead.'
+                : visionValue === 'off' ? 'Image analysis is off.' : 'How much the vision model can hold: the picture, the question and its reasoning.'}
+              {String(form.ollama_vision_context || '8192') !== String(saved.ollama_vision_context || '8192') && <span className="block mt-1 font-medium text-blue-600 dark:text-blue-400">Save to apply this change.</span>}
+            </span>
+          </label>
+
+          <ThinkingPicker field={field} value={form.thinking} onChange={v => set('thinking', v)}
+            depth={form.think_budget} onDepth={v => set('think_budget', v)}
+            window={Math.min(Number(form.ollama_context), catalogFind(form.ollama_chat_model)?.max_context || Infinity)}
+            model={form.ollama_chat_model} recommended={(form.defaults || {}).thinking || 'auto'}
+            pending={form.thinking !== saved.thinking || String(form.think_budget || '4096') !== String(saved.think_budget || '4096')} />
+        </div>
       </div>
 
       {visionTooHeavy && !tooHeavy && (
@@ -2968,16 +3041,22 @@ export default function App() {
     const t = setInterval(check, 2500);
     return () => { alive = false; clearInterval(t); };
   }, [showSettings]);
-  // Save is for the context window (and switching to or keying online AI); everything else saves itself.
-  // Settings close directly once the AI works, unless a new context window hasn't been saved yet.
-  const contextChanged = !!settingsForm && !!settingsSaved && settingsForm.provider === 'ollama'
-    && String(settingsForm.ollama_context) !== String(settingsSaved.ollama_context);
+  // The LLM context window, the vision model context window and Thinking need Save (so a change is
+  // deliberate), and take effect once saved. Model choices save themselves. Settings close directly
+  // once the AI works and none of those three has unsaved changes.
+  const differs = (k, dflt) => !!settingsForm && !!settingsSaved && String(settingsForm[k] ?? dflt) !== String(settingsSaved[k] ?? dflt);
+  const local = !!settingsForm && settingsForm.provider === 'ollama';
+  const unsaved = [
+    local && differs('ollama_context', '16384') && 'LLM context window',
+    local && differs('ollama_vision_context', '8192') && 'Vision model context window',
+    (differs('thinking', 'auto') || differs('think_budget', '4096')) && 'Thinking',
+  ].filter(Boolean);
   const providerChanged = !!settingsForm && !!settingsSaved && settingsForm.provider !== settingsSaved.provider;
-  const canSaveSettings = contextChanged || providerChanged || !!(settingsForm && settingsForm.nvidia_api_key);
-  const canCloseSettings = !contextChanged && (!isDesktop || !!(aiReady && aiReady.ready));
+  const canSaveSettings = unsaved.length > 0 || providerChanged || !!(settingsForm && settingsForm.nvidia_api_key);
+  const canCloseSettings = unsaved.length === 0 && (!isDesktop || !!(aiReady && aiReady.ready));
   const closeSettings = () => { if (canCloseSettings) setShowSettings(false); };
-  const closeHint = contextChanged
-    ? 'Save the new context window first.'
+  const closeHint = unsaved.length
+    ? `Save your changes first: ${unsaved.join(', ')}.`
     : (aiReady && !aiReady.ready ? `To close, first: ${aiReady.missing.join(', ')}.` : 'Checking whether the AI is ready…');
 
   const settingsPayload = (form = settingsForm) => {
@@ -3816,7 +3895,7 @@ export default function App() {
                   Cancel
                 </button>
                 <button onClick={saveSettings}
-                        title={canSaveSettings ? undefined : 'Nothing to save: other changes save themselves.'}
+                        title={canSaveSettings ? undefined : 'Nothing to save: model choices save themselves.'}
                         disabled={settingsBusy || !canSaveSettings || (settingsForm.provider === 'nvidia' && !settingsForm.nvidia_key_set && !settingsForm.nvidia_api_key)}
                         className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 disabled:opacity-50 focus:outline-none">
                   {settingsForm.provider === 'nvidia' ? 'Save and use online AI' : 'Save'}

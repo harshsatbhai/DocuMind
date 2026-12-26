@@ -67,7 +67,7 @@ computer. If you prefer, you can switch to online models with your own NVIDIA AP
    ```bash
    ollama pull qwen3.5:4b         # LLM: answers questions, thinks first when a question needs it
    ollama pull qwen3-vl:4b-thinking  # vision: reads photos, charts and pictures in documents
-   ollama pull nomic-embed-text   # embedding: finds the right passages in your documents
+   ollama pull embeddinggemma:300m  # embedding: finds the right passages in your documents
    ```
 
    These three default models fit in memory together on a 16 GB computer, and every file type

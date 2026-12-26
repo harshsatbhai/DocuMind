@@ -544,7 +544,22 @@ def chat(system_prompt: str, user_prompt: str, settings=None, think: bool = Fals
 # one at a time, so indexing several photos never loads it twice.
 # tokens: up to 3 photos (~800 each) + question + excerpts. 8 GB computers: 1 photo and a 4K window,
 # so the image model fits in the memory left next to the system (about 4.4 GB).
-VISION_CONTEXT = 4096 if appdata.LOW_MEMORY else 8192
+VISION_CONTEXT = 8192      # default window of a separate vision model (Settings: 8K, 16K, 32K)
+
+
+def vision_context(settings=None) -> int:
+    s = settings or appdata.load_settings()
+    try:
+        return int(s.get("ollama_vision_context") or VISION_CONTEXT)
+    except (TypeError, ValueError):
+        return VISION_CONTEXT
+
+
+def _room_for_window(wanted: int, window: int) -> int:
+    for room in (16384, 8192, 4096):
+        if room <= wanted and window >= DEPTH_MIN_WINDOW[room]:
+            return room
+    return THINK_ROOM
 _vision_lock = threading.Lock()
 
 # Approximate memory use (GB): 4-bit weights, cache per 1K tokens of context.
@@ -665,8 +680,9 @@ def _ollama_vision(cfg, messages, num_predict: int, think: bool = False) -> str:
     # When the chat model reads the photos itself, use its own window and keep-alive: a different
     # window would make Ollama load the model a second time.
     body = {"model": model, "messages": messages, "stream": False, "think": bool(think),
-            "options": {"temperature": 0.1, "num_ctx": cfg["context"] if same else VISION_CONTEXT,
-                        "num_predict": num_predict + ((think_room() if (think and same) else THINK_ROOM) if reasons else 0)}}
+            "options": {"temperature": 0.1, "num_ctx": cfg["context"] if same else vision_context(),
+                        "num_predict": num_predict + ((think_room() if same else _room_for_window(think_room(), vision_context())) if think
+                                                      else (THINK_ROOM if reasons else 0))}}
     with _vision_lock:
         try:
             response = _post_chat(cfg, body)
