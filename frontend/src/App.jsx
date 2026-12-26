@@ -74,6 +74,7 @@ const visionContext = (lowMemory) => (lowMemory ? 4096 : 8192);
 const CONTEXT_OPTIONS = [
   { id: '16384', label: '16K tokens', note: 'reads all matching passages' },
   { id: '32768', label: '32K tokens', note: 'reads more of long documents, uses more memory' },
+  { id: '65536', label: '64K tokens', note: 'reads about 75 pages at once; on 16 GB, set Vision to Same as LLM' },
 ];
 const estimateMemoryGB = (modelId, context) => {
   const c = MODEL_CATALOG.find(x => x.id === modelId && x.weights_gb);
@@ -1214,7 +1215,10 @@ function OllamaSettings({ form, setForm, onSaved }) {
           <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
             {CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}: {c.note}{tag(c.id, 'ollama_context')}</option>)}
           </select>
-          <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">How much of your documents the LLM reads for each answer.</span>
+          <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
+            How much of your documents the LLM reads for each answer.
+            {form.ollama_context === '65536' && ' Bigger windows take longer to start answering when they are full.'}
+          </span>
         </label>
 
         <ThinkingPicker field={field} value={form.thinking} onChange={v => set('thinking', v)}

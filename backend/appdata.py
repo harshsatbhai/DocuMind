@@ -56,7 +56,7 @@ def total_ram_gb() -> float:
 
 RAM_GB = total_ram_gb()
 LOW_MEMORY = 0 < RAM_GB <= 9  # 8 GB computers (they report a little under 8)
-CONTEXT_CHOICES = ("16384", "32768")   # 16K for everyday use; 32K reads more of long documents
+CONTEXT_CHOICES = ("16384", "32768", "65536")   # 16K everyday; 32K and 64K read more of long documents
 # Image model for photos without text (products, charts, scenes). Runs only on this computer.
 # "same": the chat model reads the photos itself (for chat models that see images, like Qwen 3.5).
 VISION_CHOICES = ("same", "off", "qwen3-vl:4b-thinking")

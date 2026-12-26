@@ -118,7 +118,11 @@ def needed(url: str, model: str, file_size: int, context: int) -> int:
     if layers and width and heads:
         key = get("attention.key_length") or width // heads
         value = get("attention.value_length") or width // heads
-        kv = int(layers) * window * int(kv_heads) * (int(key) + int(value)) * 2     # f16
+        # Hybrid models (Qwen 3.5, Qwen3-Next...) use full attention only every Nth layer; the
+        # others keep a small fixed state, so only the full-attention layers grow with the window.
+        interval = next((v for k, v in info.items() if k.endswith("full_attention_interval") and isinstance(v, int) and v > 1), 1)
+        attn_layers = -(-int(layers) // interval)
+        kv = attn_layers * window * int(kv_heads) * (int(key) + int(value)) * 2     # f16
     else:
         kv = int(file_size * 0.15)
     return int(file_size * 1.05) + kv + 400 * 1024 * 1024
