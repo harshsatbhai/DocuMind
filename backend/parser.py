@@ -84,7 +84,10 @@ CUSTOM_SEPARATORS = {
     "shell": ["\nfunction ", "\n\n", "\n", " ", ""],
     "sql": ["\n;\n", ";\n", "\n\n", "\n", " ", ""],
     "css": ["\n}\n", "\n\n", "\n", " ", ""],
+    # LangChain lists Perl but raises "not implemented" for it
+    "perl": ["\nsub ", "\npackage ", "\n\n", "\n", " ", ""],
 }
+GENERIC_CODE_SEPARATORS = ["\n\n\n", "\n\n", "\n", " ", ""]
 
 SYMBOL_RE = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:public\s+|private\s+|protected\s+|internal\s+)?"
@@ -271,8 +274,13 @@ def _chunk_code(text: str, filename: str, lang: str):
             separators=CUSTOM_SEPARATORS[lang], chunk_size=CODE_SIZE, chunk_overlap=CODE_OVERLAP,
             add_start_index=True)
     else:
-        splitter = RecursiveCharacterTextSplitter.from_language(
-            Language(lang), chunk_size=CODE_SIZE, chunk_overlap=CODE_OVERLAP, add_start_index=True)
+        try:
+            splitter = RecursiveCharacterTextSplitter.from_language(
+                Language(lang), chunk_size=CODE_SIZE, chunk_overlap=CODE_OVERLAP, add_start_index=True)
+        except ValueError:          # a language LangChain lists but hasn't implemented: plain code splitting
+            splitter = RecursiveCharacterTextSplitter(
+                separators=GENERIC_CODE_SEPARATORS, chunk_size=CODE_SIZE, chunk_overlap=CODE_OVERLAP,
+                add_start_index=True)
     chunks = []
     for doc in splitter.create_documents([text]):
         start_idx = doc.metadata.get("start_index", 0)

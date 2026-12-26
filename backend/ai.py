@@ -113,7 +113,7 @@ def _ollama_vision_model(s: dict):
     if choice == "same":
         if sees_images(s["ollama_chat_model"]):
             return s["ollama_chat_model"]
-        return "qwen3-vl:4b" if appdata.LOW_MEMORY else "qwen3-vl:8b"   # a text-only chat model needs a separate one
+        return "qwen3-vl:4b"          # a text-only chat model needs a separate one: DocuMind's default
     return choice
 
 

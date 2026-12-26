@@ -32,6 +32,8 @@ CATEGORIES = ("llm", "vision", "embedding")
 # query_prefix / passage_prefix: text the embedding model was trained to expect before each input.
 DOCUMIND_MODELS_LIST = [
     # ---- LLMs
+    {"id": "llama3.2:3b", "category": "llm", "label": "Llama 3.2 3B", "vision": False,
+     "note": "text only, lighter", "download_gb": 2.0, "weights_gb": 2.0, "cache_per_1k_gb": 0.11, "min_ram_gb": 8},
     {"id": "qwen3.5:9b", "category": "llm", "label": "Qwen 3.5 9B", "vision": True,
      "note": "reads photos too", "download_gb": 6.6, "weights_gb": 6.6, "cache_per_1k_gb": 0.07, "min_ram_gb": 16},
     {"id": "qwen3.5:4b", "category": "llm", "label": "Qwen 3.5 4B", "vision": True,
@@ -44,15 +46,13 @@ DOCUMIND_MODELS_LIST = [
      "note": "reads photos too, lighter", "download_gb": 3.4, "weights_gb": 3.4, "cache_per_1k_gb": 0.08, "min_ram_gb": 8},
     {"id": "llama3.1:8b", "category": "llm", "label": "Llama 3.1 8B", "vision": False,
      "note": "text only", "download_gb": 4.9, "weights_gb": 4.9, "cache_per_1k_gb": 0.125, "min_ram_gb": 16},
-    {"id": "llama3.2:3b", "category": "llm", "label": "Llama 3.2 3B", "vision": False,
-     "note": "text only, lighter", "download_gb": 2.0, "weights_gb": 2.0, "cache_per_1k_gb": 0.11, "min_ram_gb": 8},
     {"id": "phi4-mini:3.8b", "category": "llm", "label": "Phi-4 mini 3.8B", "vision": False,
      "note": "text only, lighter", "download_gb": 2.5, "weights_gb": 2.5, "cache_per_1k_gb": 0.10, "min_ram_gb": 8},
     # ---- Vision models (separate image models, for LLMs that can't read images)
-    {"id": "qwen3-vl:8b", "category": "vision", "label": "Qwen3-VL 8B",
-     "note": "more accurate", "download_gb": 6.1, "weights_gb": 6.1, "cache_per_1k_gb": 0.14, "min_ram_gb": 16},
     {"id": "qwen3-vl:4b", "category": "vision", "label": "Qwen3-VL 4B",
      "note": "lighter", "download_gb": 3.3, "weights_gb": 3.3, "cache_per_1k_gb": 0.14, "min_ram_gb": 8},
+    {"id": "qwen3-vl:8b", "category": "vision", "label": "Qwen3-VL 8B",
+     "note": "more accurate", "download_gb": 6.1, "weights_gb": 6.1, "cache_per_1k_gb": 0.14, "min_ram_gb": 16},
     {"id": "gemma3:4b", "category": "vision", "label": "Gemma 3 4B",
      "note": "lighter", "download_gb": 3.4, "weights_gb": 3.4, "cache_per_1k_gb": 0.08, "min_ram_gb": 8},
     # ---- Embedding models

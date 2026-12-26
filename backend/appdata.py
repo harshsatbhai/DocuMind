@@ -58,10 +58,10 @@ RAM_GB = total_ram_gb()
 LOW_MEMORY = 0 < RAM_GB <= 9  # 8 GB computers (they report a little under 8)
 CONTEXT_CHOICES = ("8192", "16384")
 # Image model for photos without text (products, charts, scenes). Runs only on this computer.
-# "same": the chat model reads the photos itself (Qwen 3.5 sees images), so only one model is needed.
+# "same": the chat model reads the photos itself (for chat models that see images, like Qwen 3.5).
 VISION_CHOICES = ("same", "off", "qwen3-vl:4b", "qwen3-vl:8b")
 # Lighter models suggested (with a warning in Settings) when the defaults are too heavy for this computer.
-LIGHT_MODELS = {"ollama_chat_model": "qwen3.5:4b", "ollama_context": "8192", "ollama_vision_model": "same"}
+LIGHT_MODELS = {"ollama_chat_model": "llama3.2:3b", "ollama_context": "8192", "ollama_vision_model": "qwen3-vl:4b"}
 
 DEFAULT_SETTINGS = {
     # The desktop app is offline and private by default: every model runs on this computer through
@@ -73,12 +73,15 @@ DEFAULT_SETTINGS = {
     "redact_secrets": "on",                   # online: hide passwords, API keys and card numbers from NVIDIA
     "secrets_in_answers": "masked",           # "masked" (••••mPq3) or "full": how hidden values show in answers
     "ollama_url": "http://localhost:11434",
+    # DocuMind's default local models, on every computer: about 5.6 GB to download, and all three fit
+    # in memory together on a 16 GB Mac (the GPU may use ~10.7 GB of it).
+    #   Llama 3.2 3B   answers questions (text only)
+    #   Qwen3-VL 4B    reads photos, scans' pictures, charts and pictures inside documents
+    #   Nomic Embed    turns text into search vectors
     "ollama_embed_model": "nomic-embed-text",
-    # Qwen 3.5 answers questions and reads photos, so one model does both: smaller download, and no
-    # switching between two models when a question is about a photo. 8 GB computers get the 4B size.
-    "ollama_chat_model": "qwen3.5:4b" if LOW_MEMORY else "qwen3.5:9b",
+    "ollama_chat_model": "llama3.2:3b",
     "ollama_context": "8192" if LOW_MEMORY else "16384",
-    "ollama_vision_model": "same",            # "same" = the chat model; "off" turns photo analysis off
+    "ollama_vision_model": "qwen3-vl:4b",     # "same" = the chat model reads images itself; "off" = no photo analysis
 }
 _lock = threading.Lock()
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,120}$")

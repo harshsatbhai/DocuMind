@@ -44,11 +44,13 @@ const jobFraction = (job) => {
 // + context-window cache per 1K tokens + ~0.5 GB working memory. Used to warn on small computers.
 // sees: also reads photos, so it can be its own image model (one model for everything)
 const OLLAMA_CHAT_MODELS = [
+  { id: 'llama3.2:3b', label: 'Llama 3.2 3B', note: 'text only, Qwen3-VL 4B reads the images', weights: 2.0, cachePer1k: 0.11 },
   { id: 'qwen3.5:9b', label: 'Qwen 3.5 9B', note: 'answers and reads photos, for 16 GB or more', weights: 6.6, cachePer1k: 0.07, sees: true },
   { id: 'qwen3.5:4b', label: 'Qwen 3.5 4B', note: 'answers and reads photos, for 8 GB computers', weights: 3.4, cachePer1k: 0.05, sees: true },
   { id: 'llama3.1:8b', label: 'Llama 3.1 8B', note: 'text only, needs a separate image model', weights: 4.9, cachePer1k: 0.125 },
-  { id: 'llama3.2:3b', label: 'Llama 3.2 3B', note: 'text only, lighter', weights: 2.0, cachePer1k: 0.11 },
 ];
+// DocuMind's default local models (installed on first use).
+const DEFAULT_LOCAL_MODELS = ['llama3.2:3b', 'qwen3-vl:4b', 'nomic-embed-text'];
 // DocuMind's Models List, from the engine (GET /ollama/models). Until it arrives, the lists here are used.
 let MODEL_CATALOG = [];
 const setModelCatalog = (models) => { MODEL_CATALOG = models || []; };
@@ -59,7 +61,7 @@ const seesImages = (id) => {
 };
 // Separate image model, for chat models that can't read photos. DocuMind loads one model at a time.
 const OLLAMA_VISION_MODELS = [
-  { id: 'qwen3-vl:4b', label: 'Qwen3-VL 4B', note: 'for 8 GB computers', weights: 3.3, cachePer1k: 0.14 },
+  { id: 'qwen3-vl:4b', label: 'Qwen3-VL 4B', note: 'for 8 GB computers and up', weights: 3.3, cachePer1k: 0.14 },
   { id: 'qwen3-vl:8b', label: 'Qwen3-VL 8B', note: 'more accurate, for 16 GB or more', weights: 6.1, cachePer1k: 0.14 },
 ];
 // The image model's window: 4K on 8 GB computers (one photo per question), 8K otherwise.
@@ -337,7 +339,7 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
   const modelsReady = running && test && test.provider === 'ollama' && test.code !== 'ollama_unreachable' && missing.length === 0;
   const ready = running && modelsReady;
   // before Ollama answers, the models chosen below (or the defaults) are the ones to download
-  const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : ['qwen3.5:9b', 'nomic-embed-text'])).slice().sort(byRole);
+  const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : DEFAULT_LOCAL_MODELS)).slice().sort(byRole);
   const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (catalogFind(m)?.download_gb ?? MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
   const shell = IS_WINDOWS ? 'PowerShell' : 'Terminal';
 
@@ -1095,7 +1097,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
   const chooseLLM = (id) => setForm(f => ({ ...f, ollama_chat_model: id,
     ollama_vision_model: seesImages(id)
       ? (f.ollama_vision_model === 'off' ? 'off' : 'same')
-      : (f.ollama_vision_model === 'same' ? (f.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b') : f.ollama_vision_model) }));
+      : (f.ollama_vision_model === 'same' ? 'qwen3-vl:4b' : f.ollama_vision_model) }));
 
   const act = async (path, model, category) => {
     setBusyModel(model); setProblem('');
@@ -1129,7 +1131,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
     if (added.includes('llm')) {
       changes.ollama_chat_model = id; names.push('LLM');
       if (added.includes('vision')) { changes.ollama_vision_model = 'same'; names.push('vision model'); }
-      else if (form.ollama_vision_model === 'same') changes.ollama_vision_model = form.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b';
+      else if (form.ollama_vision_model === 'same') changes.ollama_vision_model = 'qwen3-vl:4b';
     } else if (added.includes('vision')) { changes.ollama_vision_model = id; names.push('vision model'); }
     if (added.includes('embedding')) { changes.ollama_embed_model = id; names.push('embedding model'); }
     const roleText = names.join(' and ');
@@ -1256,7 +1258,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
               ))}
             </ul>
           )}
-        <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">Unused models are freed after a few minutes.</p>
+        <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">Loaded models stay in memory until you unload them or quit DocuMind.</p>
       </div>
 
       {wizard && <AddModelsWizard others={others} running={!!catalog?.running} onRefresh={refresh}
@@ -3651,7 +3653,7 @@ export default function App() {
               <>
                 <OllamaSetup test={settingsTest} busy={settingsBusy} onCheck={() => testSettings()}
                              chosen={[...new Set([settingsForm.ollama_chat_model,
-                               settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : (settingsForm.low_memory ? 'qwen3-vl:4b' : 'qwen3-vl:8b')) : settingsForm.ollama_vision_model,
+                               settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : 'qwen3-vl:4b') : settingsForm.ollama_vision_model,
                                settingsForm.ollama_embed_model || 'nomic-embed-text'])].filter(m => m && m !== 'off')} />
                 <OllamaSettings form={settingsForm} setForm={setSettingsForm}
                                 onSaved={(data) => setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }))} />

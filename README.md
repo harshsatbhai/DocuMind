@@ -59,18 +59,19 @@ computer. If you prefer, you can switch to online models with your own NVIDIA AP
 2. Open DocuMind. Settings walks you through the offline setup:
    - **Download Ollama**, the free app that runs the AI on your computer, and install it.
      DocuMind notices by itself when it's ready (or offers **Start Ollama** if it isn't running).
-   - Click **Download models** (one time, about 7 GB). A progress bar for each model shows how much
-     is left and about how long it will take. You can cancel and continue later.
+   - Click **Download models** (one time, about 5.6 GB). A progress bar for each model shows how
+     much is left and about how long it will take. You can cancel and continue later.
 
    Prefer Terminal? The same in commands:
 
    ```bash
-   ollama pull qwen3.5:9b         # answers questions and reads photos and chart screenshots
-   ollama pull nomic-embed-text   # finds the right passages in your documents
+   ollama pull llama3.2:3b        # LLM: answers questions about your documents
+   ollama pull qwen3-vl:4b        # vision: reads photos, charts and pictures in documents
+   ollama pull nomic-embed-text   # embedding: finds the right passages in your documents
    ```
 
-   One model, Qwen 3.5, both answers and reads images, so DocuMind never has to switch between
-   two models. On computers with 8 GB of memory, DocuMind uses `qwen3.5:4b` instead.
+   These three default models fit in memory together on a 16 GB computer, and every file type
+   DocuMind supports works with them. Other models can be chosen in Settings.
 
 The installers are not yet signed, so macOS and Windows show a warning the first time you open
 DocuMind. The website explains how to open it anyway.
