@@ -323,13 +323,13 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str, think: bool = False)
     except httpx.ConnectError as e:
         raise AIError(f"Can't reach Ollama at {cfg['url']}. Is the Ollama app running?") from e
     except httpx.TimeoutException as e:
-        raise AIError("Ollama took more than 10 minutes to answer. Try a smaller model or the 8K context window in Settings.") from e
+        raise AIError("Ollama took more than 10 minutes to answer. Try a smaller model or the 16K context window in Settings.") from e
     if response.status_code == 404:
         raise AIError(f"Model {cfg['chat_model']} isn't installed. Run: ollama pull {cfg['chat_model']}")
     if response.status_code >= 400:
         detail = response.text[:300]
         if "memory" in detail.lower():
-            raise AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 8K window in Settings.")
+            raise AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 16K window in Settings.")
         raise AIError(f"Ollama error {response.status_code}: {detail}")
     return _THINK.sub("", response.json().get("message", {}).get("content", "") or "").strip()
 
@@ -338,7 +338,7 @@ def _ollama_error(cfg, status: int, detail: str) -> "AIError":
     if status == 404:
         return AIError(f"Model {cfg['chat_model']} isn't installed. Run: ollama pull {cfg['chat_model']}")
     if "memory" in detail.lower():
-        return AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 8K window in Settings.")
+        return AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 16K window in Settings.")
     return AIError(f"Ollama error {status}: {detail[:300]}")
 
 
@@ -385,7 +385,7 @@ def _ollama_stream(cfg, system_prompt: str, user_prompt: str, think: bool = Fals
         except httpx.ConnectError as e:
             raise AIError(f"Can't reach Ollama at {cfg['url']}. Is the Ollama app running?") from e
         except httpx.TimeoutException as e:
-            raise AIError("Ollama took more than 10 minutes to answer. Try a smaller model or the 8K context window in Settings.") from e
+            raise AIError("Ollama took more than 10 minutes to answer. Try a smaller model or the 16K context window in Settings.") from e
 
 
 def chat_stream(system_prompt: str, user_prompt: str, settings=None, think: bool = False):

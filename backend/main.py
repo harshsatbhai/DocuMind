@@ -374,7 +374,7 @@ async def ollama_load_chosen():
             continue
         # the same windows answers and photos use, so Ollama doesn't load a model twice
         if job == "llm" or ollama_setup.same_model(model, s.get("ollama_chat_model", "")):
-            ctx = int(s.get("ollama_context") or 8192)
+            ctx = int(s.get("ollama_context") or 16384)
         elif job == "vision":
             ctx = ai.VISION_CONTEXT
         else:
@@ -1004,7 +1004,7 @@ def _context_budget(think: bool = False) -> int:
             return 60000
         tokens = int(s.get("ollama_context") or 16384)
     except Exception:
-        tokens = 8192
+        tokens = 16384
     room = 2048 + 1500 + (ai.THINK_ROOM if think else 0)
     return max(4000, (tokens - room) * 3)                # ~3 characters per token
 

@@ -73,7 +73,7 @@ const OLLAMA_VISION_MODELS = [
 const visionContext = (lowMemory) => (lowMemory ? 4096 : 8192);
 const CONTEXT_OPTIONS = [
   { id: '16384', label: '16K tokens', note: 'reads all matching passages' },
-  { id: '8192', label: '8K tokens', note: 'uses less memory' },
+  { id: '32768', label: '32K tokens', note: 'reads more of long documents, uses more memory' },
 ];
 const estimateMemoryGB = (modelId, context) => {
   const c = MODEL_CATALOG.find(x => x.id === modelId && x.weights_gb);
