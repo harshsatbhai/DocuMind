@@ -136,6 +136,7 @@ class SettingsIn(BaseModel):
     ollama_chat_model: Optional[str] = None
     ollama_context: Optional[str] = None
     ollama_vision_model: Optional[str] = None
+    thinking: Optional[str] = None
     nvidia_vision: Optional[str] = None
     redact_secrets: Optional[str] = None
     secrets_in_answers: Optional[str] = None
@@ -815,9 +816,10 @@ async def query_stream(
     {"type": "done", "answer": "<final answer>"} or {"type": "error", "detail": "..."}."""
     context, photos = "", []
     retrieval_error = None
+    think = ai.should_think(question) and bool(doc_ids) and not _ABOUT_DOCUMIND.search(question or "")
     if session_id and doc_ids:
         try:
-            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids)
+            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids, think)
         except ai.AIError as e:
             retrieval_error = str(e)
         except Exception as e:
@@ -825,6 +827,7 @@ async def query_stream(
     system_prompt, note = _instructions(session_id, question, doc_ids, context)
     if system_prompt is HELP_SYSTEM_PROMPT:
         context, photos = "", []          # a question about DocuMind itself: no excerpts needed
+    think = think and bool(context)
     asked = _for_documents(question) if (context and system_prompt is ANSWER_SYSTEM_PROMPT) else question
     user_prompt = _user_prompt(context, asked, note)
 
@@ -836,12 +839,23 @@ async def query_stream(
         try:
             if photos:
                 # Questions about photos: the image model looks at them again (answered in one go).
-                raw = ai.answer_with_images(system_prompt, _photo_prompt(photos, user_prompt), photos)
+                if think:
+                    yield line({"type": "thinking"})
+                raw = ai.answer_with_images(system_prompt, _photo_prompt(photos, user_prompt), photos, think=think)
                 final = _finish(raw, getattr(raw, "redactor", None))
             else:
-                pieces, hider = ai.chat_stream(system_prompt, user_prompt)
+                pieces, hider = ai.chat_stream(system_prompt, user_prompt, think=think)
                 raw, sent, last = "", "", 0.0
+                thinking_shown = False
                 for piece in pieces:
+                    # Reasoning (separate pieces, or an open <think> block): show "Thinking...", never the text.
+                    if isinstance(piece, ai.Thought) or (not sent and _OPEN_THINK.search(raw + piece) and not ai._THINK.sub("", raw + piece).strip()):
+                        if not isinstance(piece, ai.Thought):
+                            raw += piece
+                        if not thinking_shown:
+                            yield line({"type": "thinking"})
+                            thinking_shown = True
+                        continue
                     raw += piece
                     now = time.monotonic()
                     if now - last >= 0.05:          # at most ~20 updates a second
@@ -877,9 +891,10 @@ async def query(
     context = ""
     photos = []  # (filename, jpeg) the image model should look at again
     
+    think = ai.should_think(question) and bool(doc_ids) and not _ABOUT_DOCUMIND.search(question or "")
     if session_id and doc_ids and len(doc_ids) > 0:
         try:
-            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids)
+            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids, think)
         except ai.AIError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
@@ -900,9 +915,9 @@ async def query(
                             "Look at the images to answer. Excerpts marked 'image description' are earlier notes "
                             "about photos; trust what you see in the attached images over those notes. "
                             "Say which file each part of your answer comes from.\n" + PHOTO_ANSWER_GUIDE + "\n\n" + user_prompt)
-            raw_answer = await run_in_threadpool(ai.answer_with_images, system_prompt, photo_prompt, photos)
+            raw_answer = await run_in_threadpool(ai.answer_with_images, system_prompt, photo_prompt, photos, None, think and bool(context))
         else:
-            raw_answer = await run_in_threadpool(ai.chat, system_prompt, user_prompt)
+            raw_answer = await run_in_threadpool(ai.chat, system_prompt, user_prompt, None, think and bool(context))
         final_answer = clean_llm_response(raw_answer)
         hider = getattr(raw_answer, "redactor", None)
         if hider and hider.count:
@@ -954,7 +969,7 @@ def _photos_to_look_at(results) -> list:
     return photos
 
 
-def _retrieve(session_id: str, question: str, doc_ids: list[str]):
+def _retrieve(session_id: str, question: str, doc_ids: list[str], think: bool = False):
     """Returns (context text, photos for the image model)."""
     model = ai.embed_model_id()
     # Documents indexed with another provider's model (the user switched AI in Settings):
@@ -972,7 +987,7 @@ def _retrieve(session_id: str, question: str, doc_ids: list[str]):
         # The image model's window is smaller than the chat model's: keep its excerpts short.
         used = results[:8 if online else PHOTO_EXCERPTS]
         return "\n\n".join(r["content"] for r in used), photos
-    return _context_for(session_id, question, doc_ids, results), photos
+    return _context_for(session_id, question, doc_ids, results, think), photos
 
 
 _BROAD = re.compile(r"summar|overview|analy[sz]|review|explain|describe|key\s+points|main\s+points|tl;?dr|gist"
@@ -980,8 +995,9 @@ _BROAD = re.compile(r"summar|overview|analy[sz]|review|explain|describe|key\s+po
                     r"|(this|the)\s+(document|file|pdf|report|paper)\b", re.I)
 
 
-def _context_budget() -> int:
-    """How much document text (characters) fits beside the instructions and the answer."""
+def _context_budget(think: bool = False) -> int:
+    """How much document text (characters) fits beside the instructions, the answer and, when the
+    model thinks first, its reasoning (they all share the context window)."""
     try:
         s = ai.load_settings()
         if s.get("provider") == "nvidia":
@@ -989,13 +1005,14 @@ def _context_budget() -> int:
         tokens = int(s.get("ollama_context") or 16384)
     except Exception:
         tokens = 8192
-    return max(6000, (tokens - 2048 - 1500) * 3)       # ~3 characters per token, room for prompt + answer
+    room = 2048 + 1500 + (ai.THINK_ROOM if think else 0)
+    return max(4000, (tokens - room) * 3)                # ~3 characters per token
 
 
-def _context_for(session_id, question: str, doc_ids, results) -> str:
+def _context_for(session_id, question: str, doc_ids, results, think: bool = False) -> str:
     """The excerpts the AI reads. Small documents: all of them, in order, so "analyze this" sees the
     whole document. Larger ones: the best matches; for broad questions, plus each document's opening."""
-    budget = _context_budget()
+    budget = _context_budget(think)
     newest_first = [d["doc_id"] for d in reversed(storage.list_documents(session_id)) if d["doc_id"] in set(doc_ids)]
     whole = {d: storage.chunk_texts(d) for d in newest_first}
     if sum(len(c) for texts in whole.values() for c in texts) <= budget:

@@ -31,30 +31,18 @@ CATEGORIES = ("llm", "vision", "embedding")
 # vision: the LLM also reads images, so it can be its own image model.
 # query_prefix / passage_prefix: text the embedding model was trained to expect before each input.
 DOCUMIND_MODELS_LIST = [
-    # ---- LLMs
-    {"id": "llama3.2:3b", "category": "llm", "label": "Llama 3.2 3B", "vision": False,
-     "note": "text only, lighter", "download_gb": 2.0, "weights_gb": 2.0, "cache_per_1k_gb": 0.11, "min_ram_gb": 8},
-    {"id": "qwen3.5:9b", "category": "llm", "label": "Qwen 3.5 9B", "vision": True,
-     "note": "reads photos too", "download_gb": 6.6, "weights_gb": 6.6, "cache_per_1k_gb": 0.07, "min_ram_gb": 16},
-    {"id": "qwen3.5:4b", "category": "llm", "label": "Qwen 3.5 4B", "vision": True,
-     "note": "reads photos too, lighter", "download_gb": 3.4, "weights_gb": 3.4, "cache_per_1k_gb": 0.05, "min_ram_gb": 8},
-    {"id": "qwen3.5:2b", "category": "llm", "label": "Qwen 3.5 2B", "vision": True,
+    # ---- LLMs: thinking models only (they reason before answering when DocuMind's Thinking setting asks)
+    {"id": "qwen3.5:4b", "category": "llm", "label": "Qwen 3.5 4B", "vision": True, "thinking": True,
+     "note": "reads photos too", "download_gb": 3.4, "weights_gb": 3.4, "cache_per_1k_gb": 0.05, "min_ram_gb": 8},
+    {"id": "qwen3.5:9b", "category": "llm", "label": "Qwen 3.5 9B", "vision": True, "thinking": True,
+     "note": "reads photos too, smarter", "download_gb": 6.6, "weights_gb": 6.6, "cache_per_1k_gb": 0.07, "min_ram_gb": 16},
+    {"id": "qwen3.5:2b", "category": "llm", "label": "Qwen 3.5 2B", "vision": True, "thinking": True,
      "note": "reads photos too, lightest", "download_gb": 2.7, "weights_gb": 2.7, "cache_per_1k_gb": 0.04, "min_ram_gb": 8},
-    {"id": "gemma4:12b", "category": "llm", "label": "Gemma 4 12B", "vision": True,
+    {"id": "gemma4:12b", "category": "llm", "label": "Gemma 4 12B", "vision": True, "thinking": True,
      "note": "reads photos too", "download_gb": 7.7, "weights_gb": 7.7, "cache_per_1k_gb": 0.10, "min_ram_gb": 16},
-    {"id": "gemma3:4b", "category": "llm", "label": "Gemma 3 4B", "vision": True,
-     "note": "reads photos too, lighter", "download_gb": 3.4, "weights_gb": 3.4, "cache_per_1k_gb": 0.08, "min_ram_gb": 8},
-    {"id": "llama3.1:8b", "category": "llm", "label": "Llama 3.1 8B", "vision": False,
-     "note": "text only", "download_gb": 4.9, "weights_gb": 4.9, "cache_per_1k_gb": 0.125, "min_ram_gb": 16},
-    {"id": "phi4-mini:3.8b", "category": "llm", "label": "Phi-4 mini 3.8B", "vision": False,
-     "note": "text only, lighter", "download_gb": 2.5, "weights_gb": 2.5, "cache_per_1k_gb": 0.10, "min_ram_gb": 8},
-    # ---- Vision models (separate image models, for LLMs that can't read images)
-    {"id": "qwen3-vl:4b", "category": "vision", "label": "Qwen3-VL 4B",
-     "note": "lighter", "download_gb": 3.3, "weights_gb": 3.3, "cache_per_1k_gb": 0.14, "min_ram_gb": 8},
-    {"id": "qwen3-vl:8b", "category": "vision", "label": "Qwen3-VL 8B",
-     "note": "more accurate", "download_gb": 6.1, "weights_gb": 6.1, "cache_per_1k_gb": 0.14, "min_ram_gb": 16},
-    {"id": "gemma3:4b", "category": "vision", "label": "Gemma 3 4B",
-     "note": "lighter", "download_gb": 3.4, "weights_gb": 3.4, "cache_per_1k_gb": 0.08, "min_ram_gb": 8},
+    # ---- Vision models: thinking models only
+    {"id": "qwen3-vl:4b-thinking", "category": "vision", "label": "Qwen3-VL 4B Thinking", "thinking": True,
+     "note": "reasons about images", "download_gb": 3.3, "weights_gb": 3.3, "cache_per_1k_gb": 0.14, "min_ram_gb": 8},
     # ---- Embedding models
     {"id": "nomic-embed-text", "category": "embedding", "label": "Nomic Embed",
      "note": "fast, small", "download_gb": 0.3, "weights_gb": 0.3, "cache_per_1k_gb": 0.0, "min_ram_gb": 8,
@@ -134,6 +122,14 @@ def remove(model_id: str, category: str) -> bool:
             return False
         _save(kept)
         return True
+
+
+def thinks(model_id: str) -> bool:
+    """Whether a model can reason before answering (DocuMind's list, or a name that says so)."""
+    entry = find(model_id)
+    if entry is not None:
+        return bool(entry.get("thinking"))
+    return any(k in (model_id or "").lower() for k in ("thinking", "qwen3.5", "qwen3:", "gemma4", "deepseek-r1", "gpt-oss", "magistral"))
 
 
 def sees_images(model_id: str) -> bool:

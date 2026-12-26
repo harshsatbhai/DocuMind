@@ -40,6 +40,42 @@ NVIDIA_VISION_MODELS = (
 _nvidia_vision_ok = {"model": None}           # the one that answered last (for diagnostics)
 _nvidia_catalog = {"ids": None, "at": 0.0}    # NVIDIA's model list, refreshed every 6 hours
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
+
+# ---- Thinking: models that can reason before answering (Qwen 3.5, Qwen3-VL Thinking, Nemotron...)
+THINK_ROOM = 4096      # extra tokens for the reasoning, on top of the answer's own budget
+
+
+class Thought(str):
+    """A piece of the model's reasoning while it streams (shown as "Thinking...", never as the answer)."""
+
+
+# Questions worth reasoning about first: analysis, comparison, calculation, judgement, explanation.
+_NEEDS_THINKING = re.compile(
+    r"\b(analy[sz]\w*|summar\w*|review\w*|assess\w*|evaluat\w*|compar\w*|contrast\w*|differ\w*|versus|vs)\b"
+    r"|\b(calculat\w*|comput\w*|total|sum|average|mean|percent\w*|ratio|growth|increas\w*|decreas\w*|trend\w*|forecast\w*)\b"
+    r"|\bhow\s+(many|much)\b|\b(highest|lowest|largest|smallest|most|least|best|worst|rank\w*)\b|%"
+    r"|\b(why|explain\w*|reason\w*|cause\w*|impact\w*|implicat\w*|risk\w*|pros|cons|recommend\w*|should)\b"
+    r"|\b(check|verify|validat\w*|consistent|inconsisten\w*|contradict\w*|missing|complian\w*|allowed|permitted)\b"
+    r"|\bdoes\s+(this|the|it)\b|\bwhat\s+if\b|\bwhich\s+(one|of)\b", re.I)
+
+
+def thinking_mode(settings=None) -> str:
+    s = settings or appdata.load_settings()
+    mode = s.get("thinking", "auto")
+    return mode if mode in ("auto", "on", "off") else "auto"
+
+
+def should_think(question: str, settings=None) -> bool:
+    """Whether the answer to this question should be reasoned out first (DocuMind's Thinking setting).
+    Only models that can think are asked to; indexing never thinks."""
+    s = settings or appdata.load_settings()
+    mode = thinking_mode(s)
+    if mode == "off":
+        return False
+    model = s.get("ollama_chat_model", "") if s.get("provider") == "ollama" else NVIDIA_CHAT_MODEL
+    if s.get("provider") == "ollama" and not models_list.thinks(model):
+        return False
+    return mode == "on" or bool(_NEEDS_THINKING.search(question or ""))
 NVIDIA_REASONING_ROOM = 4096   # extra tokens for models that reason before answering
 
 
@@ -113,7 +149,7 @@ def _ollama_vision_model(s: dict):
     if choice == "same":
         if sees_images(s["ollama_chat_model"]):
             return s["ollama_chat_model"]
-        return "qwen3-vl:4b"          # a text-only chat model needs a separate one: DocuMind's default
+        return "qwen3-vl:4b-thinking"   # a text-only chat model needs a separate one: DocuMind's default
     return choice
 
 
@@ -271,7 +307,7 @@ def _post_chat(cfg, body: dict):
     return response
 
 
-def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
+def _ollama_chat(cfg, system_prompt: str, user_prompt: str, think: bool = False) -> str:
     """Ollama's own chat API, so the context window (num_ctx) can be set on every request.
     Its OpenAI-compatible API can't, and Ollama's small default window silently cuts the
     document excerpts out of long prompts. Everything stays on this computer (localhost)."""
@@ -279,8 +315,8 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
         "model": cfg["chat_model"],
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         "stream": False,
-        "think": False,   # thinking models (Qwen 3.5) answer directly: much faster, same quality for this task
-        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048},
+        "think": bool(think),   # reason first only when asked (DocuMind's Thinking setting)
+        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048 + (THINK_ROOM if think else 0)},
     }
     try:
         response = _post_chat(cfg, body)
@@ -295,7 +331,7 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str) -> str:
         if "memory" in detail.lower():
             raise AIError("Not enough memory for this model and context window. Choose Qwen 3.5 4B or the 8K window in Settings.")
         raise AIError(f"Ollama error {response.status_code}: {detail}")
-    return _THINK.sub("", response.json().get("message", {}).get("content", "")).strip()
+    return _THINK.sub("", response.json().get("message", {}).get("content", "") or "").strip()
 
 
 def _ollama_error(cfg, status: int, detail: str) -> "AIError":
@@ -306,13 +342,14 @@ def _ollama_error(cfg, status: int, detail: str) -> "AIError":
     return AIError(f"Ollama error {status}: {detail[:300]}")
 
 
-def _ollama_stream(cfg, system_prompt: str, user_prompt: str):
-    """Ollama's chat API with stream on: yields the answer's text piece by piece as it is written."""
+def _ollama_stream(cfg, system_prompt: str, user_prompt: str, think: bool = False):
+    """Ollama's chat API with stream on: yields the answer's text piece by piece as it is written.
+    With think on, the model's reasoning comes first, as Thought pieces."""
     body = {
         "model": cfg["chat_model"],
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-        "stream": True, "think": False, "keep_alive": OLLAMA_KEEP_ALIVE,
-        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048},
+        "stream": True, "think": bool(think), "keep_alive": OLLAMA_KEEP_ALIVE,
+        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048 + (THINK_ROOM if think else 0)},
     }
     _keep(body["model"])
     if body["model"] in _NO_THINK_SWITCH:
@@ -336,7 +373,10 @@ def _ollama_stream(cfg, system_prompt: str, user_prompt: str):
                         continue
                     if part.get("error"):
                         raise _ollama_error(cfg, 500, str(part["error"]))
-                    piece = (part.get("message") or {}).get("content") or ""
+                    message = part.get("message") or {}
+                    if message.get("thinking"):
+                        yield Thought(message["thinking"])
+                    piece = message.get("content") or ""
                     if piece:
                         yield piece
                     if part.get("done"):
@@ -348,24 +388,41 @@ def _ollama_stream(cfg, system_prompt: str, user_prompt: str):
             raise AIError("Ollama took more than 10 minutes to answer. Try a smaller model or the 8K context window in Settings.") from e
 
 
-def chat_stream(system_prompt: str, user_prompt: str, settings=None):
+def chat_stream(system_prompt: str, user_prompt: str, settings=None, think: bool = False):
     """Like chat(), but the answer arrives piece by piece. Returns (pieces, redactor): pieces is an
-    iterator of text; redactor (online AI only, else None) restores hidden secrets in the answer."""
+    iterator of text (reasoning, if any, as Thought pieces first); redactor (online AI only, else None)
+    restores hidden secrets in the answer."""
     cfg = _config(settings)
     if cfg["provider"] == "ollama":
-        return _ollama_stream(cfg, system_prompt, user_prompt), None
+        return _ollama_stream(cfg, system_prompt, user_prompt, think), None
     hider = redact.Redactor() if cfg["redact"] else None
     if hider:
         system_prompt, user_prompt = hider.redact(system_prompt), hider.redact(user_prompt)
 
-    def pieces():
-        stream = _with_retry(lambda: cfg["client"].chat.completions.create(
+    # Nemotron reasons by default; DocuMind asks for it only when the question needs it.
+    extra = {"chat_template_kwargs": {"enable_thinking": bool(think)}}
+
+    def create(extra_body):
+        return cfg["client"].chat.completions.create(
             model=cfg["chat_model"],
             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-            temperature=0.1, max_tokens=2048 + NVIDIA_REASONING_ROOM, stream=True), "Answering", cfg)
+            temperature=0.1, max_tokens=2048 + NVIDIA_REASONING_ROOM + (THINK_ROOM if think else 0), stream=True,
+            **({"extra_body": extra_body} if extra_body else {}))
+
+    def pieces():
+        try:
+            stream = _with_retry(lambda: create(extra), "Answering", cfg)
+        except openai.BadRequestError:
+            stream = _with_retry(lambda: create(None), "Answering", cfg)   # the option isn't supported
         for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+            if not (chunk.choices and chunk.choices[0].delta):
+                continue
+            delta = chunk.choices[0].delta
+            reasoning = getattr(delta, "reasoning_content", None) or (getattr(delta, "model_extra", None) or {}).get("reasoning_content")
+            if reasoning:
+                yield Thought(reasoning)
+            if delta.content:
+                yield delta.content
     return pieces(), hider
 
 
@@ -381,10 +438,10 @@ def _answer(text: str, redactor) -> str:
     return out
 
 
-def chat(system_prompt: str, user_prompt: str, settings=None) -> str:
+def chat(system_prompt: str, user_prompt: str, settings=None, think: bool = False) -> str:
     cfg = _config(settings)
     if cfg["provider"] == "ollama":
-        return _ollama_chat(cfg, system_prompt, user_prompt)
+        return _ollama_chat(cfg, system_prompt, user_prompt, think)
     hider = redact.Redactor() if cfg["redact"] else None
     if hider:
         system_prompt, user_prompt = hider.redact(system_prompt), hider.redact(user_prompt)
@@ -418,7 +475,7 @@ _vision_lock = threading.Lock()
 # Approximate memory use (GB): 4-bit weights, cache per 1K tokens of context.
 _MODEL_MEMORY = {
     "llama3.2:3b": (2.0, 0.11), "llama3.1:8b": (4.9, 0.125),
-    "qwen3-vl:4b": (3.3, 0.14), "qwen3-vl:8b": (6.1, 0.14),
+    "qwen3-vl:4b": (3.3, 0.14), "qwen3-vl:8b": (6.1, 0.14), "qwen3-vl:4b-thinking": (3.3, 0.14),
     # Qwen 3.5 keeps a full cache in only some of its layers, so long windows cost less memory
     "qwen3.5:4b": (3.4, 0.05), "qwen3.5:9b": (6.6, 0.07),
 }
@@ -463,7 +520,7 @@ def vision_model(settings=None):
     return cfg.get("vision_model")
 
 
-def _nvidia_vision(cfg, messages, num_predict: int) -> str:
+def _nvidia_vision(cfg, messages, num_predict: int, think: bool = False) -> str:
     """NVIDIA's OpenAI-compatible API with images as data URLs. Falls back to the next model
     when one has been retired (404). Text is sent with secrets hidden (pictures can't be)."""
     hider = redact.Redactor() if cfg["redact"] else None
@@ -482,8 +539,9 @@ def _nvidia_vision(cfg, messages, num_predict: int) -> str:
         # tokens count toward max_tokens. So reasoning models get room for both, and an empty
         # answer moves on to the next model instead of storing an empty description.
         reasoning = "nemotron" in model
-        extra = {"chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "low"} if reasoning else None
-        budget = num_predict + (NVIDIA_REASONING_ROOM if reasoning else 0)
+        extra = ({"chat_template_kwargs": {"enable_thinking": bool(think)}, "reasoning_effort": "medium" if think else "low"}
+                 if reasoning else None)
+        budget = num_predict + (NVIDIA_REASONING_ROOM if reasoning else 0) + (THINK_ROOM if think else 0)
 
         def call(extra=extra, model=model, budget=budget):
             return cfg["client"].chat.completions.create(
@@ -514,20 +572,26 @@ def _nvidia_vision(cfg, messages, num_predict: int) -> str:
                   "to offline AI in Settings.") from last
 
 
-def _vision(cfg, messages, num_predict: int) -> str:
+def _vision(cfg, messages, num_predict: int, think: bool = False) -> str:
     if cfg["provider"] == "nvidia":
-        return _nvidia_vision(cfg, messages, num_predict)
-    return _ollama_vision(cfg, messages, num_predict)
+        return _nvidia_vision(cfg, messages, num_predict, think)
+    return _ollama_vision(cfg, messages, num_predict, think)
 
 
-def _ollama_vision(cfg, messages, num_predict: int) -> str:
+def _always_thinks(model: str) -> bool:
+    """Thinking-only versions (e.g. qwen3-vl:4b-thinking) reason even when asked not to."""
+    return "thinking" in (model or "").lower()
+
+
+def _ollama_vision(cfg, messages, num_predict: int, think: bool = False) -> str:
     model = cfg["vision_model"]
     same = model == cfg["chat_model"]
+    reasons = think or _always_thinks(model)
     # When the chat model reads the photos itself, use its own window and keep-alive: a different
     # window would make Ollama load the model a second time.
-    body = {"model": model, "messages": messages, "stream": False, "think": False,
+    body = {"model": model, "messages": messages, "stream": False, "think": bool(think),
             "options": {"temperature": 0.1, "num_ctx": cfg["context"] if same else VISION_CONTEXT,
-                        "num_predict": num_predict}}
+                        "num_predict": num_predict + (THINK_ROOM if reasons else 0)}}
     with _vision_lock:
         try:
             response = _post_chat(cfg, body)
@@ -542,7 +606,17 @@ def _ollama_vision(cfg, messages, num_predict: int) -> str:
         if "memory" in detail.lower():
             raise AIError("Not enough memory for the image model. Choose a smaller model in Settings and close other apps.")
         raise AIError(f"Ollama error {response.status_code}: {detail}")
-    return _THINK.sub("", response.json().get("message", {}).get("content") or "").strip()
+    message = response.json().get("message", {}) or {}
+    text = _THINK.sub("", message.get("content") or "").strip()
+    if not text and (message.get("thinking") or "<think>" in (message.get("content") or "")):
+        # The reasoning used up the whole budget before the answer: once more, with twice the room.
+        body["options"]["num_predict"] *= 2
+        with _vision_lock:
+            response = _post_chat(cfg, body)
+        if response.status_code < 400:
+            message = response.json().get("message", {}) or {}
+            text = _THINK.sub("", message.get("content") or "").strip()
+    return text
 
 
 DESCRIBE_PROMPT = """Describe this image so that someone can later find it and ask questions about it without seeing it.
@@ -594,14 +668,14 @@ def read_picture(jpeg: bytes, filename: str, where: str, kind: str = "chart", se
     return text.redactor.restore(text, "full") if getattr(text, "redactor", None) else text
 
 
-def answer_with_images(system_prompt: str, user_prompt: str, images: list, settings=None) -> str:
+def answer_with_images(system_prompt: str, user_prompt: str, images: list, settings=None, think: bool = False) -> str:
     """Answer a question that is about photos: the image model looks at them again (up to 3),
     together with the text excerpts. Used instead of the chat model, so one model runs at a time."""
     cfg = _config(settings)
     messages = [{"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt,
                  "images": [base64.b64encode(data).decode() for _, data in images]}]
-    return _vision(cfg, messages, num_predict=1500)
+    return _vision(cfg, messages, num_predict=1500, think=think)
 
 
 def test_connection(settings: dict) -> dict:

@@ -59,9 +59,10 @@ LOW_MEMORY = 0 < RAM_GB <= 9  # 8 GB computers (they report a little under 8)
 CONTEXT_CHOICES = ("8192", "16384")
 # Image model for photos without text (products, charts, scenes). Runs only on this computer.
 # "same": the chat model reads the photos itself (for chat models that see images, like Qwen 3.5).
-VISION_CHOICES = ("same", "off", "qwen3-vl:4b", "qwen3-vl:8b")
+VISION_CHOICES = ("same", "off", "qwen3-vl:4b-thinking")
+THINKING_CHOICES = ("auto", "on", "off")
 # Lighter models suggested (with a warning in Settings) when the defaults are too heavy for this computer.
-LIGHT_MODELS = {"ollama_chat_model": "llama3.2:3b", "ollama_context": "8192", "ollama_vision_model": "qwen3-vl:4b"}
+LIGHT_MODELS = {"ollama_chat_model": "qwen3.5:4b", "ollama_context": "8192", "ollama_vision_model": "same"}
 
 DEFAULT_SETTINGS = {
     # The desktop app is offline and private by default: every model runs on this computer through
@@ -73,15 +74,19 @@ DEFAULT_SETTINGS = {
     "redact_secrets": "on",                   # online: hide passwords, API keys and card numbers from NVIDIA
     "secrets_in_answers": "masked",           # "masked" (••••mPq3) or "full": how hidden values show in answers
     "ollama_url": "http://localhost:11434",
-    # DocuMind's default local models, on every computer: about 5.6 GB to download, and all three fit
-    # in memory together on a 16 GB Mac (the GPU may use ~10.7 GB of it).
-    #   Llama 3.2 3B   answers questions (text only)
-    #   Qwen3-VL 4B    reads photos, scans' pictures, charts and pictures inside documents
-    #   Nomic Embed    turns text into search vectors
+    # DocuMind's default local models: thinking models for answers and images (about 7 GB to
+    # download; all three fit in memory together on a 16 GB Mac, whose GPU may use ~10.7 GB).
+    #   Qwen 3.5 4B            answers questions; thinks first when a question needs it
+    #   Qwen3-VL 4B Thinking   reads photos, charts and pictures inside documents
+    #   Nomic Embed            turns text into search vectors
+    # 8 GB computers: Qwen 3.5 4B reads the images itself ("same"), so one model fits.
     "ollama_embed_model": "nomic-embed-text",
-    "ollama_chat_model": "llama3.2:3b",
+    "ollama_chat_model": "qwen3.5:4b",
     "ollama_context": "8192" if LOW_MEMORY else "16384",
-    "ollama_vision_model": "qwen3-vl:4b",     # "same" = the chat model reads images itself; "off" = no photo analysis
+    "ollama_vision_model": "same" if LOW_MEMORY else "qwen3-vl:4b-thinking",   # "same" = the LLM reads images; "off" = none
+    # Thinking (models that can reason before answering): "auto" = only for questions that need it
+    # (analyze, compare, calculate, check...), never while indexing; "on" = every question; "off" = never.
+    "thinking": "auto",
 }
 _lock = threading.Lock()
 _MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,120}$")
@@ -119,6 +124,8 @@ def save_settings(changes: dict) -> dict:
         if current["ollama_context"] not in CONTEXT_CHOICES:
             current["ollama_context"] = DEFAULT_SETTINGS["ollama_context"]
         # "same", "off", or any Ollama model name (from DocuMind's Models List or added by the user)
+        if current.get("thinking") not in THINKING_CHOICES:
+            current["thinking"] = DEFAULT_SETTINGS["thinking"]
         if current["ollama_vision_model"] not in VISION_CHOICES and not _MODEL_NAME.match(current["ollama_vision_model"]):
             current["ollama_vision_model"] = DEFAULT_SETTINGS["ollama_vision_model"]
         for key in ("ollama_chat_model", "ollama_embed_model"):
@@ -147,7 +154,7 @@ def public_settings() -> dict:
         "ollama_chat_model": DEFAULT_SETTINGS["ollama_chat_model"],
         "ollama_context": DEFAULT_SETTINGS["ollama_context"],
         "ollama_vision_model": DEFAULT_SETTINGS["ollama_vision_model"]}
-    s["defaults"] = {k: DEFAULT_SETTINGS[k] for k in ("ollama_chat_model", "ollama_context", "ollama_vision_model", "ollama_embed_model")}
+    s["defaults"] = {k: DEFAULT_SETTINGS[k] for k in ("ollama_chat_model", "ollama_context", "ollama_vision_model", "ollama_embed_model", "thinking")}
     return s
 
 

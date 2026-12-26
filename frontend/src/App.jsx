@@ -44,25 +44,30 @@ const jobFraction = (job) => {
 // + context-window cache per 1K tokens + ~0.5 GB working memory. Used to warn on small computers.
 // sees: also reads photos, so it can be its own image model (one model for everything)
 const OLLAMA_CHAT_MODELS = [
-  { id: 'llama3.2:3b', label: 'Llama 3.2 3B', note: 'text only, Qwen3-VL 4B reads the images', weights: 2.0, cachePer1k: 0.11 },
-  { id: 'qwen3.5:9b', label: 'Qwen 3.5 9B', note: 'answers and reads photos, for 16 GB or more', weights: 6.6, cachePer1k: 0.07, sees: true },
-  { id: 'qwen3.5:4b', label: 'Qwen 3.5 4B', note: 'answers and reads photos, for 8 GB computers', weights: 3.4, cachePer1k: 0.05, sees: true },
-  { id: 'llama3.1:8b', label: 'Llama 3.1 8B', note: 'text only, needs a separate image model', weights: 4.9, cachePer1k: 0.125 },
+  { id: 'qwen3.5:4b', label: 'Qwen 3.5 4B', note: 'thinks, reads photos too', weights: 3.4, cachePer1k: 0.05, sees: true, thinks: true },
+  { id: 'qwen3.5:9b', label: 'Qwen 3.5 9B', note: 'thinks, reads photos too, for 16 GB or more', weights: 6.6, cachePer1k: 0.07, sees: true, thinks: true },
+  { id: 'qwen3.5:2b', label: 'Qwen 3.5 2B', note: 'thinks, reads photos too, lightest', weights: 2.7, cachePer1k: 0.04, sees: true, thinks: true },
+  { id: 'gemma4:12b', label: 'Gemma 4 12B', note: 'thinks, reads photos too, for 16 GB or more', weights: 7.7, cachePer1k: 0.10, sees: true, thinks: true },
 ];
-// DocuMind's default local models (installed on first use).
-const DEFAULT_LOCAL_MODELS = ['llama3.2:3b', 'qwen3-vl:4b', 'nomic-embed-text'];
+// DocuMind's default local models (installed on first use). 8 GB computers: Qwen 3.5 4B reads images itself.
+const DEFAULT_LOCAL_MODELS = ['qwen3.5:4b', 'qwen3-vl:4b-thinking', 'nomic-embed-text'];
 // DocuMind's Models List, from the engine (GET /ollama/models). Until it arrives, the lists here are used.
 let MODEL_CATALOG = [];
 const setModelCatalog = (models) => { MODEL_CATALOG = models || []; };
 const catalogFind = (id, category) => MODEL_CATALOG.find(m => m.id === id && (!category || m.category === category));
+// Models that can reason before answering (DocuMind's Thinking setting applies to them).
+const canThink = (id) => {
+  const m = MODEL_CATALOG.find(x => x.id === id);
+  if (m) return !!m.thinking;
+  return /thinking|^qwen3\.5|^qwen3:|^gemma4|deepseek-r1|gpt-oss|magistral/i.test(id || '');
+};
 const seesImages = (id) => {
   const m = MODEL_CATALOG.find(x => x.id === id && (x.vision || x.category === 'vision'));
   return !!m || /^(qwen3\.5|qwen3-vl|gemma3:(4|12|27)b|gemma4|llava|llama3\.2-vision|mistral-small3)/i.test(id || '');
 };
 // Separate image model, for chat models that can't read photos. DocuMind loads one model at a time.
 const OLLAMA_VISION_MODELS = [
-  { id: 'qwen3-vl:4b', label: 'Qwen3-VL 4B', note: 'for 8 GB computers and up', weights: 3.3, cachePer1k: 0.14 },
-  { id: 'qwen3-vl:8b', label: 'Qwen3-VL 8B', note: 'more accurate, for 16 GB or more', weights: 6.1, cachePer1k: 0.14 },
+  { id: 'qwen3-vl:4b-thinking', label: 'Qwen3-VL 4B Thinking', note: 'reasons about images', weights: 3.3, cachePer1k: 0.14, thinks: true },
 ];
 // The image model's window: 4K on 8 GB computers (one photo per question), 8K otherwise.
 const visionContext = (lowMemory) => (lowMemory ? 4096 : 8192);
@@ -269,7 +274,7 @@ const StepState = ({ done }) => done
   : <Circle className="w-4 h-4 text-gray-400 shrink-0 mt-0.5" aria-label="To do" />;
 
 // Approximate download sizes (GB) for the setup checklist.
-const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'qwen3.5:9b': 6.6, 'qwen3.5:4b': 3.4, 'llama3.2:3b': 2.0, 'llama3.1:8b': 4.9, 'qwen3-vl:4b': 3.3, 'qwen3-vl:8b': 6.1 };
+const MODEL_DOWNLOAD_GB = { 'nomic-embed-text': 0.3, 'qwen3.5:9b': 6.6, 'qwen3.5:4b': 3.4, 'qwen3.5:2b': 2.7, 'gemma4:12b': 7.7, 'qwen3-vl:4b-thinking': 3.3 };
 
 // Offline setup, without Terminal: 1. Download Ollama (or Start Ollama), 2. Download models.
 // DocuMind watches for Ollama by itself, and the models are downloaded by Ollama with progress.
@@ -497,6 +502,28 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
 
 // Online AI: how to get an NVIDIA API key, paste it, done.
 const NVIDIA_KEY_PATTERN = /^nvapi-[A-Za-z0-9_-]{20,}$/;
+const THINKING_OPTIONS = [
+  { id: 'auto', label: 'Auto', note: 'thinks for questions that need it (analyze, compare, calculate, check)' },
+  { id: 'on', label: 'Always', note: 'thinks before every answer; slower' },
+  { id: 'off', label: 'Off', note: 'answers straight away' },
+];
+function ThinkingPicker({ value, onChange, field, model, recommended }) {
+  const able = !model || canThink(model);
+  return (
+    <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+      <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Thinking</span>
+      <select className={field} value={value || 'auto'} onChange={e => onChange(e.target.value)}>
+        {THINKING_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}: {o.note}{o.id === recommended ? ' (recommended)' : ''}</option>)}
+      </select>
+      <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
+        {able
+          ? 'The AI reasons before answering, for deeper analysis. Pictures are never thought about while documents are indexed.'
+          : `${model} can't think, so this has no effect. Choose a thinking LLM to use it.`}
+      </span>
+    </label>
+  );
+}
+
 function NvidiaSettings({ form, setForm, test, busy, onTest }) {
   const key = (form.nvidia_api_key || '').trim();
   const typedKey = key.length > 0;
@@ -580,6 +607,9 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
           </label>
         )}
       </div>
+
+      <ThinkingPicker value={form.thinking} onChange={v => setForm(f => ({ ...f, thinking: v }))} recommended="auto"
+        field="mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500" />
 
       <details className="text-xs text-gray-500 dark:text-gray-400">
         <summary className="cursor-pointer">Online models DocuMind uses</summary>
@@ -1097,7 +1127,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
   const chooseLLM = (id) => setForm(f => ({ ...f, ollama_chat_model: id,
     ollama_vision_model: seesImages(id)
       ? (f.ollama_vision_model === 'off' ? 'off' : 'same')
-      : (f.ollama_vision_model === 'same' ? 'qwen3-vl:4b' : f.ollama_vision_model) }));
+      : (f.ollama_vision_model === 'same' ? 'qwen3-vl:4b-thinking' : f.ollama_vision_model) }));
 
   const act = async (path, model, category) => {
     setBusyModel(model); setProblem('');
@@ -1131,7 +1161,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
     if (added.includes('llm')) {
       changes.ollama_chat_model = id; names.push('LLM');
       if (added.includes('vision')) { changes.ollama_vision_model = 'same'; names.push('vision model'); }
-      else if (form.ollama_vision_model === 'same') changes.ollama_vision_model = 'qwen3-vl:4b';
+      else if (form.ollama_vision_model === 'same') changes.ollama_vision_model = 'qwen3-vl:4b-thinking';
     } else if (added.includes('vision')) { changes.ollama_vision_model = id; names.push('vision model'); }
     if (added.includes('embedding')) { changes.ollama_embed_model = id; names.push('embedding model'); }
     const roleText = names.join(' and ');
@@ -1186,6 +1216,9 @@ function OllamaSettings({ form, setForm, onSaved }) {
           </select>
           <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">How much of your documents the LLM reads for each answer.</span>
         </label>
+
+        <ThinkingPicker field={field} value={form.thinking} onChange={v => set('thinking', v)}
+          model={form.ollama_chat_model} recommended={(form.defaults || {}).thinking || 'auto'} />
 
         <ModelPicker title="Vision model" field={field}
           hint={`Reads photos without text and chart screenshots${visionModel ? noteOf(visionModel) : ''}.${visionModel ? needs16(visionModel) : ''}`}
@@ -1683,6 +1716,22 @@ function DropOverlay({ show }) {
         <p className="mt-6 text-2xl font-semibold text-gray-900 dark:text-gray-50">Drop files here</p>
         <p className="mt-1.5 text-sm text-gray-600 dark:text-gray-400">Files, folders or ZIPs, up to {MAX_DROP_ZIPS} ZIPs and {MAX_DROP_FOLDERS} folders at a time</p>
       </div>
+    </div>
+  );
+}
+
+// While the AI reasons before answering: "Thinking... 12s", with a soft shimmer on the word.
+function ThinkingNow({ since }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick(n => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const secs = Math.max(0, Math.floor((Date.now() - (since || Date.now())) / 1000));
+  return (
+    <div className="h-7 flex items-center gap-2 text-sm" role="status" aria-live="polite">
+      <span className="thinking-shimmer font-medium">Thinking…</span>
+      <span className="tabular-nums text-xs text-gray-400 dark:text-gray-500">{secs}s</span>
     </div>
   );
 }
@@ -3267,8 +3316,16 @@ export default function App() {
       let buffer = '';
       let streamed = false;
       let finished = false;
+      let thinkingSince = 0;
+      const thoughtFor = () => (thinkingSince ? Math.max(1, Math.round((Date.now() - thinkingSince) / 1000)) : undefined);
       const handle = (ev) => {
-        if (ev.type === 'partial') {
+        if (ev.type === 'thinking') {
+          if (!thinkingSince) {
+            thinkingSince = Date.now();
+            setAnswer({ content: '', thinking: true, thinkingSince });
+          }
+        } else if (ev.type === 'partial') {
+          if (!streamed && thinkingSince) setAnswer({ thinking: false, thoughtFor: thoughtFor() });
           streamed = true;
           setAnswer({ content: ev.answer, live: true });
         } else if (ev.type === 'done') {
@@ -3278,6 +3335,7 @@ export default function App() {
             if (c.pinned && !c.saved) savePin(sid, chatId, true);
             return { ...c, saved: true, title: c.title || chatTitle(text) };
           }));
+          if (!streamed && thinkingSince) setAnswer({ thinking: false, thoughtFor: thoughtFor() });
           if (streamed) {
             // Keep the fade going for the last words, then show the answer plainly.
             setAnswer({ content: ev.answer, live: true });
@@ -3291,6 +3349,8 @@ export default function App() {
         } else if (ev.type === 'error') {
           finished = true;
           if (streamed) setAnswer({ live: false });
+          if (thinkingSince && !streamed) setChats(prev => prev.map(c => (c.id !== chatId ? c
+            : { ...c, messages: c.messages.filter(m => !(m.id === answerId && !m.content)) })));
           showToast(`Query failed: ${ev.detail}`, 'error');
         }
       };
@@ -3653,7 +3713,7 @@ export default function App() {
               <>
                 <OllamaSetup test={settingsTest} busy={settingsBusy} onCheck={() => testSettings()}
                              chosen={[...new Set([settingsForm.ollama_chat_model,
-                               settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : 'qwen3-vl:4b') : settingsForm.ollama_vision_model,
+                               settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : 'qwen3-vl:4b-thinking') : settingsForm.ollama_vision_model,
                                settingsForm.ollama_embed_model || 'nomic-embed-text'])].filter(m => m && m !== 'off')} />
                 <OllamaSettings form={settingsForm} setForm={setSettingsForm}
                                 onSaved={(data) => setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }))} />
@@ -4127,7 +4187,14 @@ export default function App() {
                         dangerouslySetInnerHTML={{ __html: msg.content.replace(/\n/g, '<br/>') }}
                       />
                     ) : (
-                      <AnswerText html={msg.content} animate={!!msg.animate} live={!!msg.live} follow={followLine} />
+                      msg.thinking && !msg.content
+                        ? <ThinkingNow since={msg.thinkingSince} />
+                        : <>
+                            {msg.thoughtFor && (
+                              <p className="mb-1.5 text-xs text-gray-400 dark:text-gray-500 select-none">Thought for {msg.thoughtFor}s</p>
+                            )}
+                            <AnswerText html={msg.content} animate={!!msg.animate} live={!!msg.live} follow={followLine} />
+                          </>
                     )}
                     
                     {msg.report && (
@@ -4159,7 +4226,7 @@ export default function App() {
                 </div>
               ))}
               
-              {isTyping && !(lastMsg && lastMsg.live) && (
+              {isTyping && !(lastMsg && (lastMsg.live || lastMsg.thinking)) && (
                 <div className="h-7 flex items-center" role="status" aria-label="DocuMind is answering">
                   <span className="thinking-dot" />
                 </div>

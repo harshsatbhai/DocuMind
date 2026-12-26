@@ -154,6 +154,17 @@ html.dark .chat-answer :not(pre) > code {
 }
 html.dark .thinking-dot { background: #e5e7eb; }
 
+/* While a thinking model reasons: "Thinking..." with a light sweeping across the word. */
+@keyframes shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+.thinking-shimmer {
+  color: transparent; background-clip: text; -webkit-background-clip: text;
+  background-image: linear-gradient(90deg, #6b7280 0%, #6b7280 40%, #111827 50%, #6b7280 60%, #6b7280 100%);
+  background-size: 250% 100%; animation: shimmer 1.8s linear infinite;
+}
+html.dark .thinking-shimmer {
+  background-image: linear-gradient(90deg, #9ca3af 0%, #9ca3af 40%, #f9fafb 50%, #9ca3af 60%, #9ca3af 100%);
+}
+
 /* New chat tab, empty chat, search and confirm dialogs. */
 @keyframes tab-in   { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
 @keyframes empty-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -168,6 +179,7 @@ html.dark .thinking-dot { background: #e5e7eb; }
   .tab-in, .empty-in, .modal-pop { animation: fade-in 200ms ease-out both; }
   .answer-word { animation: fade-in 160ms ease-out both; }
   .thinking-dot { animation: none; }
+  .thinking-shimmer { animation: none; color: #6b7280; background: none; }
 }
 
 /* Filter panel opens out of the filter button. */
