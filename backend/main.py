@@ -487,6 +487,85 @@ async def read_limited(file: UploadFile, max_bytes: int):
         if len(data) > max_bytes:
             return None
 
+class DroppedIn(BaseModel):
+    paths: List[str]
+    session_id: Optional[str] = None
+
+
+@app.post("/upload/paths")
+async def upload_dropped(body: DroppedIn):
+    """Files, folders and ZIPs dropped on the app window (desktop). The app gets their paths from the
+    system, so the engine reads them straight from disk: folders (with sub-folders) and ZIPs are opened
+    and every readable file is indexed under its path, like a ZIP upload."""
+    _desktop_only()
+    paths = [p for p in dict.fromkeys(body.paths or []) if p][:200]
+    if not paths:
+        raise HTTPException(status_code=400, detail="Nothing was dropped.")
+    folders = [p for p in paths if os.path.isdir(p)]
+    zips = [p for p in paths if os.path.isfile(p) and archive.is_zip(p)]
+    singles = [p for p in paths if os.path.isfile(p) and not archive.is_zip(p)]
+    if len(folders) > archive.MAX_DROP_FOLDERS:
+        raise HTTPException(status_code=400, detail=f"You dropped {len(folders)} folders. Drop up to {archive.MAX_DROP_FOLDERS} at a time.")
+    if len(zips) > archive.MAX_DROP_ZIPS:
+        raise HTTPException(status_code=400, detail=f"You dropped {len(zips)} ZIP files. Drop up to {archive.MAX_DROP_ZIPS} at a time.")
+    session_id = body.session_id or str(uuid.uuid4())
+    already = {d["filename"] for d in storage.list_documents(session_id)} if body.session_id else set()
+    queued, failed, archives = [], [], []
+
+    def add_group(label: str, inner: list, skipped: dict):
+        repeat = [n for n, _ in inner if n in already]
+        if repeat:
+            skipped["already_indexed"] = len(repeat)
+            inner = [(n, b) for n, b in inner if n not in already]
+        if not inner:
+            failed.append({"filename": label, "error": "Every file in it is already indexed." if repeat
+                           else "No files DocuMind can read were found in it."})
+            return
+        for name, data in inner:
+            queued.append(jobs.submit(session_id, name, data))
+            already.add(name)
+        archives.append({"filename": label, "files": len(inner), "skipped": sum(skipped.values()), "details": skipped})
+
+    for path in singles:
+        name = os.path.basename(path)
+        if name in already:
+            failed.append({"filename": name, "error": "It's already indexed."})
+            continue
+        if not archive._readable(name):
+            failed.append({"filename": name, "error": "DocuMind can't read this type of file."})
+            continue
+        try:
+            if os.path.getsize(path) > archive.MAX_FILE_BYTES:
+                failed.append({"filename": name, "error": "It's larger than 100 MB."})
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            failed.append({"filename": name, "error": f"It couldn't be read: {e.strerror or e}"})
+            continue
+        queued.append(jobs.submit(session_id, name, data))
+        already.add(name)
+    for path in zips:
+        name = os.path.basename(path)
+        try:
+            with open(path, "rb") as f:
+                blob = f.read()
+            inner, skipped = await run_in_threadpool(archive.extract, blob, name)
+        except (OSError, archive.ArchiveError) as e:
+            failed.append({"filename": name, "error": str(e)})
+            continue
+        add_group(name, inner, skipped)
+    for path in folders:
+        label = os.path.basename(os.path.abspath(path).rstrip(os.sep)) + "/"
+        try:
+            inner, skipped = await run_in_threadpool(archive.walk_folder, path)
+        except archive.ArchiveError as e:
+            failed.append({"filename": label, "error": str(e)})
+            continue
+        add_group(label, inner, skipped)
+    return {"session_id": session_id, "jobs": queued, "failed": failed, "archives": archives}
+
+
 @app.post("/upload")
 async def upload_files(
     files: List[UploadFile] = File(...),
@@ -842,6 +921,16 @@ def _clean_name(name: str, limit: int) -> str:
     if any(ch in name for ch in '/\\'):
         raise HTTPException(status_code=400, detail="The name can't contain / or \\.")
     return name[:limit]
+
+
+class PinIn(BaseModel):
+    pinned: bool
+
+
+@app.put("/session/{session_id}/chat/{chat_id}/pin")
+def pin_chat_route(session_id: str, chat_id: str, body: PinIn):
+    storage.pin_chat(session_id, chat_id, body.pinned)
+    return {"pinned": body.pinned}
 
 
 @app.patch("/session/{session_id}/chat/{chat_id}")

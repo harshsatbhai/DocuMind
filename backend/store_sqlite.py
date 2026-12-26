@@ -109,6 +109,8 @@ def init_db():
         # File size, shown in the documents table (0 for documents indexed before it was stored).
         if "size_bytes" not in [r[1] for r in c.execute("PRAGMA table_info(documents)")]:
             c.execute("ALTER TABLE documents ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0")
+        if "pinned" not in [r[1] for r in c.execute("PRAGMA table_info(chats)")]:
+            c.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         cols = [r[1] for r in c.execute("PRAGMA table_info(messages)")]
         if "chat_id" not in cols:
             c.execute("ALTER TABLE messages ADD COLUMN chat_id TEXT")
@@ -118,7 +120,7 @@ def init_db():
             first = c.execute("SELECT content FROM messages WHERE session_id=? AND chat_id IS NULL AND role='user' "
                               "ORDER BY created_at, id LIMIT 1", (row["session_id"],)).fetchone()
             chat_id = str(uuid.uuid4())
-            c.execute("INSERT INTO chats VALUES (?,?,?,?)",
+            c.execute("INSERT INTO chats (chat_id, session_id, title, created_at) VALUES (?,?,?,?)",
                       (chat_id, row["session_id"], chat_title(first[0] if first else ""), row["t"]))
             c.execute("UPDATE messages SET chat_id=? WHERE session_id=? AND chat_id IS NULL", (chat_id, row["session_id"]))
 
@@ -257,6 +259,11 @@ def document_chunks(session_id, doc_id):
     return [(r[0], r[1]) for r in rows]
 
 
+def pin_chat(session_id, chat_id, pinned: bool):
+    with _write() as c:
+        c.execute("UPDATE chats SET pinned=? WHERE session_id=? AND chat_id=?", (1 if pinned else 0, session_id, chat_id))
+
+
 def rename_chat(session_id, chat_id, title):
     with _write() as c:
         c.execute("UPDATE chats SET title=? WHERE session_id=? AND chat_id=?", (title, session_id, chat_id))
@@ -342,7 +349,7 @@ def add_messages(session_id, pairs, chat_id=None, title=None):
         now = time.time()
         if chat_id and not c.execute("SELECT 1 FROM chats WHERE chat_id=?", (chat_id,)).fetchone():
             first_q = next((content for role, content in pairs if role == "user"), "")
-            c.execute("INSERT INTO chats VALUES (?,?,?,?)", (chat_id, session_id, (title or "").strip()[:80] or chat_title(first_q), now))
+            c.execute("INSERT INTO chats (chat_id, session_id, title, created_at) VALUES (?,?,?,?)", (chat_id, session_id, (title or "").strip()[:80] or chat_title(first_q), now))
         c.executemany("INSERT INTO messages (session_id, role, content, created_at, chat_id) VALUES (?,?,?,?,?)",
                       [(session_id, role, content, now + i * 1e-6, chat_id) for i, (role, content) in enumerate(pairs)])
         c.execute("INSERT OR REPLACE INTO meta VALUES ('last_session', ?)", (session_id,))
@@ -357,7 +364,7 @@ def list_messages(session_id):
 def list_chats(session_id):
     """The workspace's chats, oldest first, each with its messages."""
     c = _conn()
-    chats = [dict(r) for r in c.execute("SELECT chat_id, title, created_at FROM chats WHERE session_id=? "
+    chats = [dict(r) for r in c.execute("SELECT chat_id, title, created_at, pinned FROM chats WHERE session_id=? "
                                         "ORDER BY created_at", (session_id,)).fetchall()]
     for chat in chats:
         chat["messages"] = [dict(r) for r in c.execute(

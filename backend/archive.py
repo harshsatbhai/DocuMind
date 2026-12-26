@@ -127,3 +127,70 @@ def extract(data: bytes, filename: str):
     # Files at the ZIP's top level get the ZIP's name as their folder, so they're easy to tell apart.
     files = [(n if "/" in n else f"{stem}/{n}", b) for n, b in files]
     return files, skipped
+
+
+MAX_DROP_ZIPS = 5      # ZIPs dropped on the window at once
+MAX_DROP_FOLDERS = 5   # folders dropped on the window at once
+
+
+def walk_folder(folder: str):
+    """A folder dropped on the window: every readable file in it and its sub-folders, named by its path
+    inside the folder ("project/src/app.py"). ZIPs inside are opened too. Same skip rules and limits
+    as a ZIP (hidden files, .git, node_modules, lock files...). Links are not followed.
+    Returns (files, skipped) like extract()."""
+    root = os.path.abspath(folder)
+    top = os.path.basename(root.rstrip(os.sep)) or "folder"
+    files, skipped = [], {"unsupported": 0, "hidden": 0, "too_large": 0}
+    used = 0
+    for here, dirs, names in os.walk(root, followlinks=False):
+        rel_dir = os.path.relpath(here, root)
+        rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/") + "/"
+        kept_dirs = []
+        for d in sorted(dirs):
+            if d.lower() in SKIP_DIRS or d.startswith("."):
+                skipped["hidden"] += 1
+            else:
+                kept_dirs.append(d)
+        dirs[:] = kept_dirs                              # don't walk into skipped folders
+        for name in sorted(names):
+            full = os.path.join(here, name)
+            rel = f"{top}/{rel_dir}{name}"
+            if os.path.islink(full) or _skipped_path(rel):
+                skipped["hidden"] += 1
+                continue
+            nested = is_zip(name)
+            if not nested and not _readable(name):
+                skipped["unsupported"] += 1
+                continue
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                continue
+            if size > MAX_FILE_BYTES:
+                skipped["too_large"] += 1
+                continue
+            if used + size > MAX_TOTAL_BYTES:
+                raise ArchiveError(f"The folder {top} has more than 1 GB of files DocuMind can read. "
+                                   "Drop smaller folders.")
+            if len(files) >= MAX_FILES:
+                raise ArchiveError(f"The folder {top} has more than {MAX_FILES} readable files. "
+                                   "Drop smaller folders.")
+            try:
+                with open(full, "rb") as f:
+                    data = f.read()
+            except OSError:
+                continue
+            used += len(data)
+            if nested:
+                inner, inner_skipped = extract(data, name)
+                stem = os.path.splitext(name)[0]
+                for n, b in inner:
+                    n = n.split("/", 1)[1] if n.startswith(stem + "/") else n
+                    files.append((f"{top}/{rel_dir}{stem}/{n}", b))
+                for k, v in inner_skipped.items():
+                    skipped[k] = skipped.get(k, 0) + v
+            elif data.strip():
+                files.append((rel, data))
+            else:
+                skipped["unsupported"] += 1
+    return files, skipped

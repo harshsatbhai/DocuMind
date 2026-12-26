@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, ChevronLeft, Filter, MoreVertical, Pencil, Eye, Layers, ZoomIn, ZoomOut, ChevronRight, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
+import { FileText, Trash2, Send, CheckCircle2, Moon, Sun, Copy, Edit2, AlertTriangle, X, Info, Settings, Cloud, HardDrive, Minus, Square, ExternalLink, RefreshCw, Circle, Lock, Download, ChevronDown, ChevronLeft, Filter, MoreVertical, Pencil, Eye, Layers, ZoomIn, ZoomOut, ChevronRight, Plus, Search, PanelLeftClose, PanelLeftOpen, FileSpreadsheet, Image as ImageIcon, Pin, PinOff, Folder } from 'lucide-react';
 import { api, apiJson, getBackend, isDesktop } from './api';
 import Logo from './Logo';
 import { checkForUpdate, installUpdate, restartApp, DOWNLOAD_PAGE } from './updater';
@@ -1468,7 +1468,7 @@ function AnswerText({ html, animate, live, follow }) {
 // Chat tabs in the top bar. The close button shows on hover, at the tab's right end.
 // When tabs don't fit, an arrow at either end (over a fade) moves one tab at a time.
 const TAB_STEP = 172;   // tab width (168) + gap (4)
-function ChatTabs({ chats, activeId, onSelect, onClose, onRename }) {
+function ChatTabs({ chats, activeId, onSelect, onClose, onRename, onPin }) {
   const listRef = useRef(null);
   const [menuFor, setMenuFor] = useState(null);
   const [renaming, setRenaming] = useState(null);
@@ -1508,7 +1508,7 @@ function ChatTabs({ chats, activeId, onSelect, onClose, onRename }) {
           aria-label="Chats"
           className="flex items-center gap-1 overflow-x-auto hide-scrollbar min-w-0 px-1 py-1.5 scroll-px-10"
         >
-          {chats.map((c) => {
+          {[...chats.filter(c => c.pinned), ...chats.filter(c => !c.pinned)].map((c) => {
             const active = c.id === activeId;
             const title = c.title || 'New chat';
             return (
@@ -1529,14 +1529,15 @@ function ChatTabs({ chats, activeId, onSelect, onClose, onRename }) {
                   aria-selected={active}
                   onClick={() => onSelect(c.id)}
                   onDoubleClick={() => setRenaming(c.id)}
-                  title={title}
-                  className={`h-8 w-[168px] pl-3 pr-7 rounded-[10px] border text-[13px] text-left truncate transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  title={c.pinned ? `${title} (pinned)` : title}
+                  className={`h-8 w-[168px] ${c.pinned ? 'pl-2' : 'pl-3'} pr-7 rounded-[10px] border text-[13px] text-left flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                     active
                       ? 'bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 font-medium border-gray-200 dark:border-gray-800 shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
                       : 'border-transparent text-gray-500 dark:text-gray-400 hover:bg-gray-200/70 dark:hover:bg-gray-800/70 hover:text-gray-800 dark:hover:text-gray-200'
                   }`}
                 >
-                  {title}
+                  {c.pinned && <Pin aria-label="Pinned" className="w-3.5 h-3.5 shrink-0 rotate-45 text-blue-600 dark:text-blue-400" />}
+                  <span className="truncate">{title}</span>
                 </button>
                 )}
                 {renaming !== c.id && (
@@ -1546,6 +1547,9 @@ function ChatTabs({ chats, activeId, onSelect, onClose, onRename }) {
                       onOpenChange={(o) => setMenuFor(o ? c.id : null)}
                       buttonClassName="p-0.5 rounded-md text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                       items={[
+                        c.pinned
+                          ? { label: 'Unpin', icon: PinOff, onSelect: () => onPin(c.id, false) }
+                          : { label: 'Pin', icon: Pin, onSelect: () => onPin(c.id, true) },
                         { label: 'Rename', icon: Pencil, onSelect: () => setRenaming(c.id) },
                         { label: 'Delete', icon: Trash2, danger: true, onSelect: () => onClose(c.id) },
                       ]}
@@ -1568,6 +1572,68 @@ function ChatTabs({ chats, activeId, onSelect, onClose, onRename }) {
         </div>
       </div>
       <div data-tauri-drag-region className="flex-1 h-full min-w-[24px]" />
+    </div>
+  );
+}
+
+const MAX_DROP_ZIPS = 5;
+const MAX_DROP_FOLDERS = 5;
+const DROP_SKIP_DIRS = new Set(['node_modules', '__pycache__', '__macosx', 'venv', '.venv', 'dist', 'build']);
+
+// Browser drop: every file in the dropped files and folders (sub-folders too), each named by its path.
+async function filesFromEntries(entries) {
+  const folders = entries.filter(e => e.isDirectory);
+  const zips = entries.filter(e => e.isFile && /\.zip$/i.test(e.name));
+  if (folders.length > MAX_DROP_FOLDERS) return { error: `You dropped ${folders.length} folders. Drop up to ${MAX_DROP_FOLDERS} at a time.` };
+  if (zips.length > MAX_DROP_ZIPS) return { error: `You dropped ${zips.length} ZIP files. Drop up to ${MAX_DROP_ZIPS} at a time.` };
+  const out = [];
+  const fileOf = (entry) => new Promise((res) => entry.file(res, () => res(null)));
+  const readAll = (dir) => new Promise((res) => {
+    const reader = dir.createReader();
+    const all = [];
+    const next = () => reader.readEntries((batch) => { if (!batch.length) res(all); else { all.push(...batch); next(); } }, () => res(all));
+    next();
+  });
+  const walk = async (entry, prefix) => {
+    if (entry.name.startsWith('.')) return;
+    if (entry.isFile) {
+      const f = await fileOf(entry);
+      if (f) { if (prefix) f.relPath = prefix + entry.name; out.push(f); }
+    } else if (entry.isDirectory && !DROP_SKIP_DIRS.has(entry.name.toLowerCase())) {
+      for (const child of await readAll(entry)) await walk(child, `${prefix}${entry.name}/`);
+    }
+  };
+  for (const entry of entries) await walk(entry, '');
+  return out;
+}
+
+// Shown over the whole window while files are dragged over it.
+function DropOverlay({ show }) {
+  return (
+    <div
+      aria-hidden={!show}
+      className={`fixed inset-0 z-[200] flex items-center justify-center pointer-events-none transition-[opacity,backdrop-filter] duration-200 ease-out ${
+        show ? 'opacity-100 backdrop-blur-md' : 'opacity-0 backdrop-blur-0'
+      } bg-white/55 dark:bg-gray-950/60`}
+    >
+      <div className={`flex flex-col items-center transition-transform duration-300 ease-[cubic-bezier(0.34,1.4,0.64,1)] motion-reduce:transition-none ${show ? 'scale-100' : 'scale-90'}`}>
+        <div className="relative h-28 w-56">
+          {[
+            { Icon: ImageIcon, cls: 'left-1 top-5 -rotate-[14deg]', tone: 'text-emerald-600 dark:text-emerald-400' },
+            { Icon: Folder, cls: 'right-1 top-5 rotate-[14deg]', tone: 'text-amber-500 dark:text-amber-400' },
+            { Icon: FileText, cls: 'left-1/2 -translate-x-1/2 top-0 z-10', tone: 'text-blue-600 dark:text-blue-400' },
+          ].map(({ Icon, cls, tone }, i) => (
+            <div
+              key={i}
+              className={`absolute ${cls} w-[86px] h-[86px] rounded-[22px] bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 shadow-[0_10px_30px_-8px_rgba(15,23,42,0.25)] flex items-center justify-center`}
+            >
+              <Icon className={`w-10 h-10 ${tone}`} strokeWidth={1.75} />
+            </div>
+          ))}
+        </div>
+        <p className="mt-6 text-2xl font-semibold text-gray-900 dark:text-gray-50">Drop files here</p>
+        <p className="mt-1.5 text-sm text-gray-600 dark:text-gray-400">Files, folders or ZIPs, up to {MAX_DROP_ZIPS} ZIPs and {MAX_DROP_FOLDERS} folders at a time</p>
+      </div>
     </div>
   );
 }
@@ -2666,7 +2732,7 @@ export default function App() {
           setDocuments(docs);
           setSelectedDocs(new Set(docs.map(d => d.id)));
           const restored = (ws.data.chats || []).map(c => ({
-            id: c.chat_id, title: c.title, saved: true,
+            id: c.chat_id, title: c.title, saved: true, pinned: !!c.pinned,
             messages: (c.messages || []).map(m => ({ id: `db-${m.id}`, role: m.role, content: m.content })),
           }));
           if (restored.length) {
@@ -2823,13 +2889,16 @@ export default function App() {
     setToast({ message, type });
   };
 
-  const handleFileUpload = async (e) => {
-    const files = Array.from(e.target.files);
+  const handleFileUpload = (e) => uploadFiles(Array.from(e.target.files));
+
+  // Picked files, or files dropped in the browser (a dropped folder's files are named by their path in it).
+  const uploadFiles = async (files) => {
     if (files.length === 0) return;
+    const nameOf = (f) => f.relPath || f.name;
 
     const existingNames = new Set(documents.map(d => d.name));
-    const duplicates = files.filter(f => existingNames.has(f.name));
-    const uniqueFiles = files.filter(f => !existingNames.has(f.name));
+    const duplicates = files.filter(f => existingNames.has(nameOf(f)));
+    const uniqueFiles = files.filter(f => !existingNames.has(nameOf(f)));
 
     if (duplicates.length > 0) {
       showToast("File(s) already indexed!", 'error');
@@ -2870,14 +2939,30 @@ export default function App() {
       return;
     }
 
-    setIsUploading(true);
-    
     const formData = new FormData();
-    filesToUpload.forEach(file => formData.append('files', file));
+    filesToUpload.forEach(file => formData.append('files', file, nameOf(file)));
     if (sessionId) formData.append('session_id', sessionId);
+    await sendUpload(() => apiJson('/upload', { method: 'POST', body: formData }));
+  };
 
+  // Files, ZIPs and folders dropped on the desktop app: the engine reads them from disk by path.
+  const uploadPaths = (paths) => {
+    if (!paths.length || isUploading) return;
+    const zips = paths.filter(p => /\.zip$/i.test(p));
+    if (zips.length > MAX_DROP_ZIPS) {
+      showToast(`You dropped ${zips.length} ZIP files. Drop up to ${MAX_DROP_ZIPS} at a time.`, 'error');
+      return;
+    }
+    return sendUpload(() => apiJson('/upload/paths', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, session_id: sessionId }),
+    }));
+  };
+
+  const sendUpload = async (request) => {
+    setIsUploading(true);
     try {
-      const { ok, data } = await apiJson('/upload', { method: 'POST', body: formData });
+      const { ok, data } = await request();
       if (!ok) {
         if (data.detail && data.detail.includes("No readable text found in image(s)")) {
           showToast("Upload failed: failed to process file(s). No readable text found in image(s)", 'error');
@@ -2927,8 +3012,9 @@ export default function App() {
         const note = hidden ? ` ${hidden} password${hidden === 1 ? '' : 's'}, key${hidden === 1 ? '' : 's'} or card number${hidden === 1 ? '' : 's'} hidden from NVIDIA.` : '';
         const zips = data.archives || [];
         const skippedInZips = zips.reduce((n, z) => n + (z.skipped || 0), 0);
+        const groupName = zips.every(z => z.filename.endsWith('/')) ? 'folders' : zips.some(z => z.filename.endsWith('/')) ? 'ZIPs and folders' : 'ZIPs';
         const zipNote = zips.length
-          ? ` From ${zips.length === 1 ? zips[0].filename : `${zips.length} ZIPs`}${skippedInZips ? `; ${skippedInZips} file${skippedInZips === 1 ? '' : 's'} skipped (hidden, unsupported or already indexed)` : ''}.`
+          ? ` From ${zips.length === 1 ? zips[0].filename : `${zips.length} ${groupName}`}${skippedInZips ? `; ${skippedInZips} file${skippedInZips === 1 ? '' : 's'} skipped (hidden, unsupported or already indexed)` : ''}.`
           : '';
         showToast(`Successfully indexed ${newDocs.length} document(s).${zipNote}${note}`, 'success');
       } else if (failed.length > 0) {
@@ -2958,6 +3044,60 @@ export default function App() {
   };
 
   const triggerFilePicker = () => fileInputRef.current?.click();
+
+  // Drag files, ZIPs or folders anywhere on the window: the app blurs and shows "Drop files here".
+  const [dragging, setDragging] = useState(false);
+  const dropRef = useRef({});
+  dropRef.current = { uploadPaths, uploadFiles, isUploading };
+  useEffect(() => {
+    if (isDesktop) {
+      // The desktop app gets the real paths, so folders and their sub-folders work too.
+      let stop = null;
+      let alive = true;
+      (async () => {
+        try {
+          const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+          const un = await getCurrentWebview().onDragDropEvent(({ payload }) => {
+            if (payload.type === 'enter' || payload.type === 'over') setDragging(!dropRef.current.isUploading);
+            else if (payload.type === 'leave') setDragging(false);
+            else if (payload.type === 'drop') {
+              setDragging(false);
+              if (!dropRef.current.isUploading) dropRef.current.uploadPaths(payload.paths || []);
+            }
+          });
+          if (alive) stop = un; else un();
+        } catch { /* not in the desktop app */ }
+      })();
+      return () => { alive = false; if (stop) stop(); };
+    }
+    // Browser: read dropped folders with the File System entries API.
+    let depth = 0;
+    const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    const onEnter = (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth += 1; setDragging(!dropRef.current.isUploading); };
+    const onOver = (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = dropRef.current.isUploading ? 'none' : 'copy'; };
+    const onLeave = (e) => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (depth === 0) setDragging(false); };
+    const onDrop = async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setDragging(false);
+      if (dropRef.current.isUploading) return;
+      const entries = Array.from(e.dataTransfer.items || []).map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+      const files = entries.length ? await filesFromEntries(entries) : Array.from(e.dataTransfer.files || []);
+      if (files.error) { showToast(files.error, 'error'); return; }
+      dropRef.current.uploadFiles(files);
+    };
+    window.addEventListener('dragenter', onEnter);
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onEnter);
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
 
   // "View file" / "Show chunks" open out of the file's card (the genie effect needs where it is).
   const openViewer = (kind, doc) => {
@@ -3067,7 +3207,11 @@ export default function App() {
           setAnswer({ content: ev.answer, live: true });
         } else if (ev.type === 'done') {
           finished = true;
-          setChats(prev => prev.map(c => (c.id === chatId ? { ...c, saved: true, title: c.title || chatTitle(text) } : c)));
+          setChats(prev => prev.map(c => {
+            if (c.id !== chatId) return c;
+            if (c.pinned && !c.saved) savePin(sid, chatId, true);
+            return { ...c, saved: true, title: c.title || chatTitle(text) };
+          }));
           if (streamed) {
             // Keep the fade going for the last words, then show the answer plainly.
             setAnswer({ content: ev.answer, live: true });
@@ -3182,6 +3326,23 @@ export default function App() {
       if (!ok) {
         setChats(prev => prev.map(c => (c.id === chatId ? { ...c, title: chat.title } : c)));
         showToast(`Couldn't rename the chat: ${data.detail || 'unknown error'}`, 'error');
+      }
+    }
+  };
+
+  // Pinned chats stay at the front of the tabs, with a pin at their left.
+  const savePin = (sid, chatId, pinned) => apiJson(`/session/${sid}/chat/${chatId}/pin`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pinned }),
+  });
+  const pinChat = async (chatId, pinned) => {
+    const chat = chats.find(c => c.id === chatId);
+    if (!chat) return;
+    setChats(prev => prev.map(c => (c.id === chatId ? { ...c, pinned } : c)));
+    if (chat.saved && sessionId) {
+      const { ok } = await savePin(sessionId, chatId, pinned).catch(() => ({ ok: false }));
+      if (!ok) {
+        setChats(prev => prev.map(c => (c.id === chatId ? { ...c, pinned: chat.pinned } : c)));
+        showToast(`Couldn't ${pinned ? 'pin' : 'unpin'} the chat. Please try again.`, 'error');
       }
     }
   };
@@ -3580,7 +3741,7 @@ export default function App() {
         </div>
 
         {(chats.length > 1 || chats[0].messages.length > 0 || pendingChats.size > 0)
-          ? <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} onRename={renameChat} />
+          ? <ChatTabs chats={chats} activeId={activeChat.id} onSelect={setActiveChatId} onClose={requestDeleteChat} onRename={renameChat} onPin={pinChat} />
           : <div data-tauri-drag-region className="flex-1 h-full" />}
 
         <div data-tauri-drag-region className="flex items-center gap-2 shrink-0 pl-2">
@@ -3977,6 +4138,7 @@ export default function App() {
           </div>
         </main>
       </div>
+      <DropOverlay show={dragging} />
     </div>
   );
 }

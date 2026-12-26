@@ -65,6 +65,9 @@ if USE_POSTGRES:
     def rename_chat(*args):
         pass
 
+    def pin_chat(*args):
+        pass
+
     def list_chats(session_id):
         return []
 
@@ -92,7 +95,7 @@ else:
     from .store_sqlite import (  # noqa: F401
         add_messages, chunk_texts, clear_session, copy_cached_document, delete_all, delete_chat, delete_document,
         document_chunks, documents_with_other_model, first_chunks, get_document, init_db, insert_document,
-        last_session, list_chats, list_documents, list_messages, load_image, load_original, rename_chat,
+        last_session, list_chats, list_documents, list_messages, load_image, load_original, pin_chat, rename_chat,
         rename_document, replace_embeddings, save_image, save_original, search_chunks,
     )
 
