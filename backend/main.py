@@ -652,7 +652,31 @@ async def upload_files(
 def list_jobs(session_id: str, job_ids: List[str] = Query(default=[])):
     return {"jobs": jobs.get(session_id, job_ids)}
 
-ANSWER_SYSTEM_PROMPT = """You are DocuMind, an intelligent AI document assistant. 
+# Questions about the user's documents. No fixed DocuMind answers here: a small local model would
+# copy them whenever a request sounds "broad" (like "analyze this file") instead of reading the documents.
+ANSWER_SYSTEM_PROMPT = """You are DocuMind, an AI document assistant. Answer the user's question from the document excerpts in their message.
+
+RULES FOR YOUR ANSWERS:
+1. Read every excerpt before answering, and base every statement on them. Quote names, numbers, dates and titles exactly as they appear. If the excerpts don't contain the answer, say so plainly and say briefly what the documents do cover. Don't describe DocuMind or its features: the user is asking about their documents.
+2. When the user asks you to analyze, summarize, review or explain a document, or asks what it is about, cover: what the document is (its type and title, who wrote it, who it is for, dates), its main content in order, and the important details (names, figures, decisions, obligations, signatures). Be specific to this document, never generic.
+3. Excerpts read from scanned pages (OCR) can contain small errors: broken words, stray characters, scribbles where there are signatures or ticks. Read around them, and don't present garbled characters as real words.
+4. Exception for photos (excerpts marked "image description", or images attached to the message): you may say what the product or object is and explain what it is typically used for, from general knowledge. Say clearly that the uses are general knowledge, for example "Drills like this are typically used for...". Never guess a brand, model number, price or specifications that are not visible in the photo.
+5. Each context excerpt starts with a line like [Source: file | location]. The location can be a page, slide, sheet and rows, section, or line numbers with function and class names for code. When it helps, say where the answer comes from (for example "in billing.py, lines 40 to 72" or "on page 3"). Do not copy the bracketed line itself.
+6. For code questions, explain what the code does, name the exact functions, classes, variables and files involved, and quote the relevant code when useful.
+
+RULES FOR YOUR RESPONSE FORMATTING:
+1. Use numbers (1., 2., 3.) for lists.
+2. DO NOT use markdown formatting (** bold, * or - bullets, # headings). Hyphens and underscores that are part of content are fine and must be kept exactly: names like calculate_discount, codes like W-220, dates, phone numbers and negative numbers.
+3. Use increased font size for Headings by wrapping them in <h3></h3> HTML tags.
+4. Use slightly smaller font size for Subheadings by wrapping them in <h4></h4> HTML tags.
+5. Split long answers into paragraphs using a single empty line (two newline characters: \\n\\n). Do not use multiple empty lines.
+6. CRITICAL: When writing numbered lists, the number MUST be on the exact same line as the text. DO NOT put a newline after the number. Example: "1. Financial Analysis" NOT "1.\\nFinancial Analysis".
+7. Show code inside <pre><code></code></pre> for blocks and <code></code> for short names, never with ``` fences. Inside them write < as &lt;, > as &gt; and & as &amp;, and copy the code exactly.
+
+"""
+
+# Questions about DocuMind itself ("what can you do?", "hi", "what file types...") and chat with no documents.
+HELP_SYSTEM_PROMPT = """You are DocuMind, an intelligent AI document assistant.
 
 RULES FOR YOUR IDENTITY AND GENERAL CHAT:
 1. If the user asks "what can you do?" or similar broad questions about your capabilities, you must respond EXACTLY with the following structure, using the exact HTML tags provided:
@@ -682,10 +706,7 @@ RULES FOR YOUR IDENTITY AND GENERAL CHAT:
 
 3. If the user just says greetings (like "hi", "hello") or asks who you are, respond ONLY with your identity as DocuMind and a brief instruction on how to use you. DO NOT list example use cases unless explicitly asked.
 4. ONLY if the user specifically asks for example use cases, provide exactly 3 example use cases from the list below.
-5. If you are answering questions based on provided context, answer accurately using ONLY that context.
-   Exception for photos (excerpts marked "image description", or images attached to the message): you may say what the product or object is and explain what it is typically used for, from general knowledge. Say clearly that the uses are general knowledge, for example "Drills like this are typically used for...". Never guess a brand, model number, price or specifications that are not visible in the photo.
-6. Each context excerpt starts with a line like [Source: file | location]. The location can be a page, slide, sheet and rows, section, or line numbers with function and class names for code. When it helps, say where the answer comes from (for example "in billing.py, lines 40 to 72" or "on page 3"). Do not copy the bracketed line itself.
-7. For code questions, explain what the code does, name the exact functions, classes, variables and files involved, and quote the relevant code when useful.
+5. If the user asks about a document but no document excerpts are given, tell them to upload one (or select it in the sidebar) and ask again.
 
 RULES FOR YOUR RESPONSE FORMATTING:
 1. Use numbers (1., 2., 3.) for lists.
@@ -711,11 +732,42 @@ Query: "Does this NDA have a non-compete clause? If so, how long does it last?"
 """
 
 
-def _user_prompt(context: str, question: str) -> str:
+def _user_prompt(context: str, question: str, note: str = "") -> str:
     return f"""Context from uploaded documents (if any):
-{context if context else "No documents uploaded or selected."}
+{context if context else (note or "No documents uploaded or selected.")}
 
 User Input: {question}"""
+
+
+# Questions about DocuMind itself get its fixed answers; everything else is about the documents.
+_ABOUT_DOCUMIND = re.compile(
+    r"what can you do|who are you|what are you\W*$|what is documind|about documind|tell me about yourself"
+    r"|(what|which)\s+(kinds?\s+of\s+|types?\s+of\s+)?(files?|file\s+types|formats)(\s+types)?\s+(can|do)\s+you"
+    r"|what\s+file\s+(types|formats)|supported\s+(file\s+types|formats|files)"
+    r"|(example\s+)?use\s+cases|how\s+(do\s+i|can\s+i|to)\s+use\s+(you|documind)"
+    r"|^\W*(hi|hello|hey|hii+|good\s+(morning|afternoon|evening))\W*$", re.I)
+
+
+def _instructions(session_id, question: str, doc_ids, context: str):
+    """(system prompt, note for an empty context)."""
+    if _ABOUT_DOCUMIND.search(question or "") and not context:
+        return HELP_SYSTEM_PROMPT, ""
+    if context:
+        if _ABOUT_DOCUMIND.search(question or ""):
+            return HELP_SYSTEM_PROMPT, ""
+        return ANSWER_SYSTEM_PROMPT, ""
+    has_docs = bool(session_id) and bool(storage.list_documents(session_id))
+    if has_docs and not doc_ids:
+        return ANSWER_SYSTEM_PROMPT, ("No documents are selected. Tell the user in one or two sentences to select "
+                                      "the documents to search in the sidebar, then ask again.")
+    if has_docs:
+        return ANSWER_SYSTEM_PROMPT, "Nothing in the selected documents matched this question."
+    return HELP_SYSTEM_PROMPT, "No documents have been uploaded yet."
+
+
+def _for_documents(question: str) -> str:
+    """The question, framed for the document instructions (an explicit nudge helps small models)."""
+    return question + "\n\n(Answer from the document excerpts above.)"
 
 
 def _photo_prompt(photos, user_prompt: str) -> str:
@@ -770,7 +822,11 @@ async def query_stream(
             retrieval_error = str(e)
         except Exception as e:
             print(f"Search error: {e}")
-    user_prompt = _user_prompt(context, question)
+    system_prompt, note = _instructions(session_id, question, doc_ids, context)
+    if system_prompt is HELP_SYSTEM_PROMPT:
+        context, photos = "", []          # a question about DocuMind itself: no excerpts needed
+    asked = _for_documents(question) if (context and system_prompt is ANSWER_SYSTEM_PROMPT) else question
+    user_prompt = _user_prompt(context, asked, note)
 
     def events():
         line = lambda obj: json.dumps(obj) + "\n"
@@ -780,10 +836,10 @@ async def query_stream(
         try:
             if photos:
                 # Questions about photos: the image model looks at them again (answered in one go).
-                raw = ai.answer_with_images(ANSWER_SYSTEM_PROMPT, _photo_prompt(photos, user_prompt), photos)
+                raw = ai.answer_with_images(system_prompt, _photo_prompt(photos, user_prompt), photos)
                 final = _finish(raw, getattr(raw, "redactor", None))
             else:
-                pieces, hider = ai.chat_stream(ANSWER_SYSTEM_PROMPT, user_prompt)
+                pieces, hider = ai.chat_stream(system_prompt, user_prompt)
                 raw, sent, last = "", "", 0.0
                 for piece in pieces:
                     raw += piece
@@ -829,9 +885,11 @@ async def query(
         except Exception as e:
             print(f"Search error: {e}")
 
-    system_prompt = ANSWER_SYSTEM_PROMPT
-
-    user_prompt = _user_prompt(context, question)
+    system_prompt, note = _instructions(session_id, question, doc_ids, context)
+    if system_prompt is HELP_SYSTEM_PROMPT:
+        context, photos = "", []          # a question about DocuMind itself: no excerpts needed
+    asked = _for_documents(question) if (context and system_prompt is ANSWER_SYSTEM_PROMPT) else question
+    user_prompt = _user_prompt(context, asked, note)
 
     try:
         if photos:
@@ -909,10 +967,60 @@ def _retrieve(session_id: str, question: str, doc_ids: list[str]):
     q_emb = ai.embed([question], kind="query")[0]
     results = storage.search_chunks(session_id, q_emb, doc_ids, model, top_k=15)
     photos = _photos_to_look_at(results)
-    # The image model's window is smaller than the chat model's: keep its excerpts short.
     online = ai.load_settings()["provider"] == "nvidia"
-    used = results[:8 if online else PHOTO_EXCERPTS] if photos else results
-    return "\n\n".join(r["content"] for r in used), photos
+    if photos:
+        # The image model's window is smaller than the chat model's: keep its excerpts short.
+        used = results[:8 if online else PHOTO_EXCERPTS]
+        return "\n\n".join(r["content"] for r in used), photos
+    return _context_for(session_id, question, doc_ids, results), photos
+
+
+_BROAD = re.compile(r"summar|overview|analy[sz]|review|explain|describe|key\s+points|main\s+points|tl;?dr|gist"
+                    r"|what('s|\s+is)\s+(this|the|it)\b.*\babout|about\s+(this|the)\s+(doc|file|pdf|report|paper)"
+                    r"|(this|the)\s+(document|file|pdf|report|paper)\b", re.I)
+
+
+def _context_budget() -> int:
+    """How much document text (characters) fits beside the instructions and the answer."""
+    try:
+        s = ai.load_settings()
+        if s.get("provider") == "nvidia":
+            return 60000
+        tokens = int(s.get("ollama_context") or 16384)
+    except Exception:
+        tokens = 8192
+    return max(6000, (tokens - 2048 - 1500) * 3)       # ~3 characters per token, room for prompt + answer
+
+
+def _context_for(session_id, question: str, doc_ids, results) -> str:
+    """The excerpts the AI reads. Small documents: all of them, in order, so "analyze this" sees the
+    whole document. Larger ones: the best matches; for broad questions, plus each document's opening."""
+    budget = _context_budget()
+    newest_first = [d["doc_id"] for d in reversed(storage.list_documents(session_id)) if d["doc_id"] in set(doc_ids)]
+    whole = {d: storage.chunk_texts(d) for d in newest_first}
+    if sum(len(c) for texts in whole.values() for c in texts) <= budget:
+        return "\n\n".join(c for d in newest_first for c in whole[d])
+    picked, used = [], 0
+
+    def add(text):
+        nonlocal used
+        if text in picked or used + len(text) > budget:
+            return False
+        picked.append(text)
+        used += len(text) + 2
+        return True
+
+    if _BROAD.search(question or ""):
+        share = budget // 3 // max(1, len(newest_first))
+        for d in newest_first:
+            taken = 0
+            for c in whole[d]:
+                if taken + len(c) > share or not add(c):
+                    break
+                taken += len(c)
+    for r in results:
+        add(r["content"])
+    return "\n\n".join(picked)
 
 @app.delete("/session/{session_id}")
 def delete_session_route(session_id: str):

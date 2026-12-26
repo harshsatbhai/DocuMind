@@ -311,7 +311,7 @@ if _TESSERACT:
 # Each OCR worker is its own tesseract process; stop each one also spawning a thread per core.
 os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
-OCR_DPI = 250          # 250 dpi reads normal body text as well as 300 dpi, and is ~30% faster
+OCR_DPI = 300          # 250 dpi drops short words in table cells (e.g. a one-word tool name); 300 keeps them
 OCR_WORKERS = max(1, min(8, (os.cpu_count() or 2)))
 INSTALL_HINT = ("Mac: brew install tesseract   Windows: install from github.com/UB-Mannheim/tesseract/wiki"
                 if sys.platform != "linux" else "sudo apt install tesseract-ocr")
