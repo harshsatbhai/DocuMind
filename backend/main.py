@@ -137,6 +137,7 @@ class SettingsIn(BaseModel):
     ollama_context: Optional[str] = None
     ollama_vision_model: Optional[str] = None
     thinking: Optional[str] = None
+    think_budget: Optional[str] = None
     nvidia_vision: Optional[str] = None
     redact_secrets: Optional[str] = None
     secrets_in_answers: Optional[str] = None
@@ -1209,7 +1210,7 @@ def _context_budget(think: bool = False, reserve: int = 0) -> int:
         tokens = ai.effective_context(s)
     except Exception:
         tokens = 16384
-    room = 2048 + 1500 + (ai.THINK_ROOM if think else 0)
+    room = 2048 + 1500 + (ai.think_room(s) if think else 0)
     return max(4000, (tokens - room) * 3 - reserve)      # ~3 characters per token; reserve: the conversation
 
 

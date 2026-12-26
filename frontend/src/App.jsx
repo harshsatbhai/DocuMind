@@ -513,20 +513,50 @@ const THINKING_OPTIONS = [
   { id: 'on', label: 'Always', note: 'thinks before every answer; slower' },
   { id: 'off', label: 'Off', note: 'answers straight away' },
 ];
-function ThinkingPicker({ value, onChange, field, model, recommended }) {
+// Thinking depth: how many reasoning tokens an answer may use. Deeper needs a bigger window, because
+// the reasoning shares it with the document text (Deep from 32K, Maximum from 64K).
+const DEPTH_OPTIONS = [
+  { id: '4096', label: 'Standard', note: 'up to 4K reasoning tokens', window: 0 },
+  { id: '8192', label: 'Deep', note: 'up to 8K reasoning tokens', window: 32768 },
+  { id: '16384', label: 'Maximum', note: 'up to 16K reasoning tokens', window: 65536 },
+];
+const kTokens = (n) => `${Math.round(n / 1024)}K`;
+function ThinkingPicker({ value, onChange, field, model, recommended, depth, onDepth, window: win }) {
   const able = !model || canThink(model);
+  const fits = (o) => !win || win >= o.window;
+  const wanted = DEPTH_OPTIONS.find(o => o.id === String(depth || '4096')) || DEPTH_OPTIONS[0];
+  const used = [...DEPTH_OPTIONS].reverse().find(o => Number(o.id) <= Number(wanted.id) && fits(o)) || DEPTH_OPTIONS[0];
   return (
-    <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-      <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Thinking</span>
-      <select className={field} value={value || 'auto'} onChange={e => onChange(e.target.value)}>
-        {THINKING_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}: {o.note}{o.id === recommended ? ' (recommended)' : ''}</option>)}
-      </select>
+    <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+      <label className="block">
+        <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Thinking</span>
+        <select className={field} value={value || 'auto'} onChange={e => onChange(e.target.value)}>
+          {THINKING_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}: {o.note}{o.id === recommended ? ' (recommended)' : ''}</option>)}
+        </select>
+      </label>
+      {able && value !== 'off' && onDepth && (
+        <label className="block mt-3">
+          <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Thinking depth</span>
+          <select className={field} value={wanted.id} onChange={e => onDepth(e.target.value)}>
+            {DEPTH_OPTIONS.map(o => (
+              <option key={o.id} value={o.id} disabled={!fits(o)}>
+                {o.label}: {o.note}{o.id === '4096' ? ' (recommended)' : ''}{fits(o) ? '' : ` (needs a ${kTokens(o.window)} window or larger)`}
+              </option>
+            ))}
+          </select>
+          {used.id !== wanted.id && (
+            <span className="block mt-1 text-xs text-amber-700 dark:text-amber-400">
+              With the {kTokens(win)} window, DocuMind uses {used.label} ({used.note}).
+            </span>
+          )}
+        </label>
+      )}
       <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
         {able
-          ? 'The AI reasons before answering, for deeper analysis. Pictures are never thought about while documents are indexed.'
+          ? 'The AI reasons before answering, for deeper analysis. Deeper thinking leaves less room for document text. Pictures are never thought about deeply while documents are indexed.'
           : `${model} can't think, so this has no effect. Choose a thinking LLM to use it.`}
       </span>
-    </label>
+    </div>
   );
 }
 
@@ -614,7 +644,9 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         )}
       </div>
 
-      <ThinkingPicker value={form.thinking} recommended="auto"
+      <ThinkingPicker value={form.thinking} recommended="auto" window={0} depth={form.think_budget}
+        onDepth={v => { setForm(f => ({ ...f, think_budget: v }));
+          apiJson('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ think_budget: v }) }).catch(() => {}); }}
         onChange={v => { setForm(f => ({ ...f, thinking: v }));
           apiJson('/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thinking: v }) }).catch(() => {}); }}
         field="mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500" />
@@ -1242,6 +1274,8 @@ function OllamaSettings({ form, setForm, onSaved }) {
         </label>
 
         <ThinkingPicker field={field} value={form.thinking} onChange={v => { set('thinking', v); saveNow({ thinking: v }); }}
+          depth={form.think_budget} onDepth={v => { set('think_budget', v); saveNow({ think_budget: v }); }}
+          window={Math.min(Number(saved.ollama_context || form.ollama_context), catalogFind(form.ollama_chat_model)?.max_context || Infinity)}
           model={form.ollama_chat_model} recommended={(form.defaults || {}).thinking || 'auto'} />
 
         <ModelPicker title="Vision model" field={field}

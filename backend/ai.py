@@ -72,7 +72,26 @@ def effective_context(settings=None) -> int:
 
 
 # ---- Thinking: models that can reason before answering (Qwen 3.5, Qwen3-VL Thinking, Nemotron...)
-THINK_ROOM = 4096      # extra tokens for the reasoning, on top of the answer's own budget
+THINK_ROOM = 4096      # reasoning room while indexing pictures (and the Standard depth)
+# Thinking depth (Settings): reasoning tokens allowed before an answer. Deeper needs a bigger window,
+# since the reasoning shares it with the document text: Deep from 32K, Maximum from 64K.
+DEPTH_MIN_WINDOW = {4096: 0, 8192: 32768, 16384: 65536}
+
+
+def think_room(settings=None) -> int:
+    """The reasoning tokens an answer may use: the Thinking depth setting, capped by the window."""
+    s = settings or appdata.load_settings()
+    try:
+        wanted = int(s.get("think_budget") or THINK_ROOM)
+    except (TypeError, ValueError):
+        wanted = THINK_ROOM
+    if s.get("provider") == "nvidia":
+        return wanted if wanted in DEPTH_MIN_WINDOW else THINK_ROOM
+    window = effective_context(s)
+    for room in (16384, 8192, 4096):
+        if room <= wanted and window >= DEPTH_MIN_WINDOW[room]:
+            return room
+    return THINK_ROOM
 
 
 class Thought(str):
@@ -346,7 +365,7 @@ def _ollama_chat(cfg, system_prompt: str, user_prompt: str, think: bool = False)
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         "stream": False,
         "think": bool(think),   # reason first only when asked (DocuMind's Thinking setting)
-        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048 + (THINK_ROOM if think else 0)},
+        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048 + (think_room() if think else 0)},
     }
     try:
         response = _post_chat(cfg, body)
@@ -374,16 +393,27 @@ def _ollama_error(cfg, status: int, detail: str) -> "AIError":
 
 def _ollama_stream(cfg, system_prompt: str, user_prompt: str, think: bool = False):
     """Ollama's chat API with stream on: yields the answer's text piece by piece as it is written.
-    With think on, the model's reasoning comes first, as Thought pieces."""
+    With think on, the model's reasoning comes first, as Thought pieces. If the reasoning uses up all
+    its room before the answer starts, the answer is asked for once more with twice the room."""
     body = {
         "model": cfg["chat_model"],
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         "stream": True, "think": bool(think), "keep_alive": OLLAMA_KEEP_ALIVE,
-        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048 + (THINK_ROOM if think else 0)},
+        "options": {"temperature": 0.1, "num_ctx": cfg["context"], "num_predict": 2048 + (think_room() if think else 0)},
     }
     _keep(body["model"])
     if body["model"] in _NO_THINK_SWITCH:
         body.pop("think", None)
+    seen = {"answer": False, "thought": False}
+    for piece in _ollama_stream_once(cfg, body, seen):
+        yield piece
+    if think and seen["thought"] and not seen["answer"]:
+        body["options"]["num_predict"] = min(body["options"]["num_predict"] * 2, cfg["context"])
+        for piece in _ollama_stream_once(cfg, body, seen):
+            yield piece
+
+
+def _ollama_stream_once(cfg, body, seen):
     for attempt in range(2):
         try:
             with httpx.stream("POST", f"{cfg['url']}/api/chat", json=body, timeout=httpx.Timeout(600, connect=10)) as r:
@@ -405,9 +435,12 @@ def _ollama_stream(cfg, system_prompt: str, user_prompt: str, think: bool = Fals
                         raise _ollama_error(cfg, 500, str(part["error"]))
                     message = part.get("message") or {}
                     if message.get("thinking"):
+                        seen["thought"] = True
                         yield Thought(message["thinking"])
                     piece = message.get("content") or ""
                     if piece:
+                        if piece.strip():
+                            seen["answer"] = True
                         yield piece
                     if part.get("done"):
                         return
@@ -432,14 +465,16 @@ def chat_stream(system_prompt: str, user_prompt: str, settings=None, think: bool
     # Nemotron reasons by default; DocuMind asks for it only when the question needs it.
     extra = {"chat_template_kwargs": {"enable_thinking": bool(think)}}
 
+    room = {"max": 2048 + NVIDIA_REASONING_ROOM + (think_room(settings) if think else 0)}
+
     def create(extra_body):
         return cfg["client"].chat.completions.create(
             model=cfg["chat_model"],
             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-            temperature=0.1, max_tokens=2048 + NVIDIA_REASONING_ROOM + (THINK_ROOM if think else 0), stream=True,
+            temperature=0.1, max_tokens=room["max"], stream=True,
             **({"extra_body": extra_body} if extra_body else {}))
 
-    def pieces():
+    def one_pass(seen):
         try:
             stream = _with_retry(lambda: create(extra), "Answering", cfg)
         except openai.BadRequestError:
@@ -450,9 +485,19 @@ def chat_stream(system_prompt: str, user_prompt: str, settings=None, think: bool
             delta = chunk.choices[0].delta
             reasoning = getattr(delta, "reasoning_content", None) or (getattr(delta, "model_extra", None) or {}).get("reasoning_content")
             if reasoning:
+                seen["thought"] = True
                 yield Thought(reasoning)
             if delta.content:
+                if _THINK.sub("", delta.content).strip():
+                    seen["answer"] = True
                 yield delta.content
+
+    def pieces():
+        seen = {"answer": False, "thought": False}
+        yield from one_pass(seen)
+        if think and seen["thought"] and not seen["answer"]:      # the reasoning used up all the room
+            room["max"] *= 2
+            yield from one_pass(seen)
     return pieces(), hider
 
 
@@ -571,7 +616,7 @@ def _nvidia_vision(cfg, messages, num_predict: int, think: bool = False) -> str:
         reasoning = "nemotron" in model
         extra = ({"chat_template_kwargs": {"enable_thinking": bool(think)}, "reasoning_effort": "medium" if think else "low"}
                  if reasoning else None)
-        budget = num_predict + (NVIDIA_REASONING_ROOM if reasoning else 0) + (THINK_ROOM if think else 0)
+        budget = num_predict + (NVIDIA_REASONING_ROOM if reasoning else 0) + (think_room() if think else 0)
 
         def call(extra=extra, model=model, budget=budget):
             return cfg["client"].chat.completions.create(
@@ -621,7 +666,7 @@ def _ollama_vision(cfg, messages, num_predict: int, think: bool = False) -> str:
     # window would make Ollama load the model a second time.
     body = {"model": model, "messages": messages, "stream": False, "think": bool(think),
             "options": {"temperature": 0.1, "num_ctx": cfg["context"] if same else VISION_CONTEXT,
-                        "num_predict": num_predict + (THINK_ROOM if reasons else 0)}}
+                        "num_predict": num_predict + ((think_room() if (think and same) else THINK_ROOM) if reasons else 0)}}
     with _vision_lock:
         try:
             response = _post_chat(cfg, body)
