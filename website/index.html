@@ -52,6 +52,8 @@
   /* Hero */
   .hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; padding: 56px 0 88px; }
   h1 { font-size: clamp(40px, 5.4vw, 66px); line-height: 1.02; letter-spacing: -.035em; font-weight: 800; margin: 0 0 22px; max-width: 13ch; }
+  /* the heading sits a little higher than its box, for more space above the description (which stays put) */
+  .hero h1 { position: relative; top: -12px; }
   .lede { font-size: 20px; line-height: 1.55; color: var(--muted); margin: 0 0 32px; max-width: 34ch; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; }
   .btn { display: inline-flex; align-items: center; gap: 12px; padding: 16px 26px; border-radius: 14px; background: var(--blue); color: #fff; font-weight: 600; font-size: 18px; text-decoration: none; border: 0; cursor: pointer; transition: background .15s; }
