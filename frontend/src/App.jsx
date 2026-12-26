@@ -579,7 +579,7 @@ function ThinkingPicker({ value, onChange, field, model, recommended, depth, onD
       <label className="block">
         <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Thinking</span>
         <select className={field} value={value || 'auto'} onChange={e => onChange(e.target.value)}>
-          {THINKING_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}: {o.note}{o.id === recommended ? ' (recommended)' : ''}</option>)}
+          {THINKING_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}{o.id === recommended ? ' (recommended)' : ''}</option>)}
         </select>
       </label>
       {able && value !== 'off' && onDepth && (
@@ -588,7 +588,7 @@ function ThinkingPicker({ value, onChange, field, model, recommended, depth, onD
           <select className={field} value={wanted.id} onChange={e => onDepth(e.target.value)}>
             {DEPTH_OPTIONS.map(o => (
               <option key={o.id} value={o.id} disabled={!fits(o)}>
-                {o.label}: {o.note}{o.id === '4096' ? ' (recommended)' : ''}{fits(o) ? '' : ` (needs a ${kTokens(o.window)} window or larger)`}
+                {o.label} {kTokens(Number(o.id))}{o.id === '4096' ? ' (recommended)' : ''}{fits(o) ? '' : ` (needs a ${kTokens(o.window)} window)`}
               </option>
             ))}
           </select>
@@ -1337,7 +1337,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
           <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">LLM context window</span>
             <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
-              {CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}: {c.note}{tag(c.id, 'ollama_context')}</option>)}
+              {CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}{tag(c.id, 'ollama_context')}</option>)}
             </select>
             <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
               How much of your documents the LLM reads for each answer.
@@ -1354,7 +1354,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
           <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Vision model context window</span>
             <select className={field} value={String(form.ollama_vision_context || '8192')} onChange={e => set('ollama_vision_context', e.target.value)}>
-              {VISION_CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}: {c.note}{c.id === '8192' ? ' (default)' : ''}</option>)}
+              {VISION_CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}{c.id === '8192' ? ' (default)' : ''}</option>)}
             </select>
             <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
               {visionValue === 'same'
