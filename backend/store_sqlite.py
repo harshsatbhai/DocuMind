@@ -11,6 +11,7 @@ or "ollama:nomic-embed-text"), so switching AI provider never mixes incompatible
 """
 import os
 import shutil
+import re
 import sqlite3
 import threading
 import time
@@ -109,6 +110,8 @@ def init_db():
         # File size, shown in the documents table (0 for documents indexed before it was stored).
         if "size_bytes" not in [r[1] for r in c.execute("PRAGMA table_info(documents)")]:
             c.execute("ALTER TABLE documents ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0")
+        c.execute("CREATE TABLE IF NOT EXISTS notes_cache (key TEXT PRIMARY KEY, notes TEXT NOT NULL, created_at REAL NOT NULL)")
+        _init_keyword_index(c)
         if "pinned" not in [r[1] for r in c.execute("PRAGMA table_info(chats)")]:
             c.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         cols = [r[1] for r in c.execute("PRAGMA table_info(messages)")]
@@ -196,6 +199,7 @@ def replace_embeddings(doc_id, embed_model, embeddings):
 def delete_document(session_id, doc_id):
     with _write() as c:
         c.execute("DELETE FROM documents WHERE session_id=? AND doc_id=?", (session_id, doc_id))
+        c.execute("DELETE FROM notes_cache WHERE key LIKE ?", (doc_id + ":%",))   # notes quote the document
     prune_images()
     prune_files()
 
@@ -271,6 +275,8 @@ def rename_chat(session_id, chat_id, title):
 
 def clear_session(session_id):
     with _write() as c:
+        for (doc_id,) in c.execute("SELECT doc_id FROM documents WHERE session_id=?", (session_id,)).fetchall():
+            c.execute("DELETE FROM notes_cache WHERE key LIKE ?", (doc_id + ":%",))
         c.execute("DELETE FROM documents WHERE session_id=?", (session_id,))
         c.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
         c.execute("DELETE FROM chats WHERE session_id=?", (session_id,))
@@ -306,18 +312,83 @@ def prune_images():
             f.unlink(missing_ok=True)
 
 
-# ---------------------------------------------------------------- search
-def search_chunks(session_id, query_embedding, doc_ids, embed_model, top_k=15):
-    if not doc_ids:
+# ---------------------------------------------------------------- keyword index (hybrid search)
+# Embeddings find passages by meaning but are weak at exact codes, numbers and rare names
+# ("INV-2041", "Bhandare"). A full-text index (SQLite FTS5, built in) finds those; search merges both.
+_FTS = {"ok": False}
+
+
+def _init_keyword_index(c):
+    try:
+        c.executescript("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+            content, content='chunks', content_rowid='id', tokenize='porter unicode61');
+        CREATE TRIGGER IF NOT EXISTS chunks_fts_ai AFTER INSERT ON chunks BEGIN
+            INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content); END;
+        CREATE TRIGGER IF NOT EXISTS chunks_fts_ad AFTER DELETE ON chunks BEGIN
+            INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES ('delete', old.id, old.content); END;
+        CREATE TRIGGER IF NOT EXISTS chunks_fts_au AFTER UPDATE OF content ON chunks BEGIN
+            INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES ('delete', old.id, old.content);
+            INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content); END;
+        """)
+        indexed = c.execute("SELECT value FROM meta WHERE key='keyword_index'").fetchone()
+        if not indexed:                                      # documents indexed before this existed
+            c.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+            c.execute("INSERT OR REPLACE INTO meta VALUES ('keyword_index', '1')")
+        _FTS["ok"] = True
+    except sqlite3.OperationalError as e:                    # SQLite built without FTS5: meaning-only search
+        print(f"Keyword search unavailable: {e}")
+        _FTS["ok"] = False
+
+
+_STOP = set("""a an the and or but if then of in on at to for from by with about into over as is are was were be been
+being do does did done have has had having can could should would will shall may might must this that these those it its
+i me my we our you your he she they them their his her what which who whom whose when where why how not no yes
+there here all any some each such than too very just also only please tell show give find list explain describe
+document documents file files pdf page pages say says said mention mentioned""".split())
+
+
+def _match_query(text: str) -> str:
+    """An FTS5 query from a question: its meaningful words OR'd; codes like INV-2041 as phrases."""
+    terms = []
+    for raw in re.findall(r"[\w][\w\-./@']*", text or ""):
+        word = raw.strip(".'-/@").lower()
+        if not word or word in _STOP or (len(word) < 3 and not word.isdigit()):
+            continue
+        parts = [p for p in re.split(r"[^\w]+", word) if p]
+        if not parts:
+            continue
+        term = '"' + " ".join(parts) + '"'
+        if term not in terms:
+            terms.append(term)
+    return " OR ".join(terms[:24])
+
+
+def _keyword_hits(session_id, question, doc_ids, embed_model, top_k):
+    """[(chunk id, bm25 rank)] best first; [] when there is nothing to match or no index."""
+    query = _match_query(question)
+    if not (_FTS["ok"] and query and doc_ids):
         return []
-    q = _normalise([query_embedding])[0]
+    marks = ",".join("?" * len(doc_ids))
+    try:
+        rows = _conn().execute(
+            f"SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id = f.rowid JOIN documents d ON d.doc_id = c.doc_id "
+            f"WHERE chunks_fts MATCH ? AND d.session_id=? AND d.embed_model=? AND c.doc_id IN ({marks}) "
+            f"ORDER BY bm25(chunks_fts) LIMIT ?", (query, session_id, embed_model, *doc_ids, top_k)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [r[0] for r in rows]
+
+
+# ---------------------------------------------------------------- search
+def _vector_hits(session_id, q, doc_ids, embed_model, top_k):
     marks = ",".join("?" * len(doc_ids))
     cur = _conn().execute(
-        f"SELECT c.content, c.embedding, d.sha256 FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
+        f"SELECT c.id, c.embedding FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
         f"WHERE d.session_id=? AND d.embed_model=? AND c.doc_id IN ({marks})",
         (session_id, embed_model, *doc_ids))
     best_scores = np.empty(0, dtype=np.float32)
-    best_texts: list = []  # (content, sha256)
+    best_ids: list = []
     while True:
         rows = cur.fetchmany(SEARCH_BATCH)
         if not rows:
@@ -326,10 +397,58 @@ def search_chunks(session_id, query_embedding, doc_ids, embed_model, top_k=15):
         if mat.shape[1] != q.shape[0]:
             continue
         scores = np.concatenate([best_scores, mat @ q])
-        texts = best_texts + [(r[0], r[2]) for r in rows]
+        ids = best_ids + [r[0] for r in rows]
         keep = np.argsort(-scores)[:top_k]
-        best_scores, best_texts = scores[keep], [texts[i] for i in keep]
-    return [{"content": t, "sha256": h, "similarity": float(s)} for (t, h), s in zip(best_texts, best_scores)]
+        best_scores, best_ids = scores[keep], [ids[i] for i in keep]
+    return best_ids
+
+
+RRF_K = 60   # reciprocal rank fusion: a passage near the top of either list ranks high in the merged one
+
+
+def search_chunks(session_id, query_embedding, doc_ids, embed_model, top_k=15, question=None):
+    """Hybrid search: the passages closest in meaning, merged with the passages containing the
+    question's exact words, codes and names (when `question` is given). Best first."""
+    if not doc_ids:
+        return []
+    q = _normalise([query_embedding])[0]
+    vector = _vector_hits(session_id, q, doc_ids, embed_model, top_k * 2)
+    keyword = _keyword_hits(session_id, question, doc_ids, embed_model, top_k * 2) if question else []
+    # Questions with codes, numbers or IDs ("INV-2041", "X7-QZ", "2026") lean on the exact matches.
+    exact = bool(question) and bool(re.search(r"\b(?=[\w\-./]*\d)[\w\-./]{2,}\b|\b\w+[-_/.]\w+\b", question))
+    fused = {}
+    for ranks, weight in ((vector, 1.0), (keyword, 1.5 if exact else 1.0)):
+        for rank, cid in enumerate(ranks):
+            fused[cid] = fused.get(cid, 0.0) + weight / (RRF_K + rank + 1)
+    both = set(vector) & set(keyword)
+    order = sorted(fused, key=lambda cid: (-fused[cid], cid not in both))[:top_k] if keyword else vector[:top_k]
+    if not order:
+        return []
+    marks = ",".join("?" * len(order))
+    rows = {r[0]: r for r in _conn().execute(
+        f"SELECT c.id, c.content, c.embedding, d.sha256 FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
+        f"WHERE c.id IN ({marks})", order)}
+    out = []
+    for cid in order:
+        if cid not in rows:
+            continue
+        _, content, emb, sha = rows[cid]
+        vec = np.frombuffer(emb, dtype=np.float32)
+        similarity = float(vec @ q) if vec.shape[0] == q.shape[0] else 0.0
+        out.append({"content": content, "sha256": sha, "similarity": similarity,
+                    "keyword": cid in keyword, "meaning": cid in vector})
+    return out
+
+
+# ---------------------------------------------------------------- notes for whole-document analysis
+def get_notes(key: str):
+    row = _conn().execute("SELECT notes FROM notes_cache WHERE key=?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def put_notes(key: str, notes: str):
+    with _write() as c:
+        c.execute("INSERT OR REPLACE INTO notes_cache VALUES (?,?,?)", (key, notes, time.time()))
 
 
 # ---------------------------------------------------------------- chat history
@@ -353,6 +472,15 @@ def add_messages(session_id, pairs, chat_id=None, title=None):
         c.executemany("INSERT INTO messages (session_id, role, content, created_at, chat_id) VALUES (?,?,?,?,?)",
                       [(session_id, role, content, now + i * 1e-6, chat_id) for i, (role, content) in enumerate(pairs)])
         c.execute("INSERT OR REPLACE INTO meta VALUES ('last_session', ?)", (session_id,))
+
+
+def recent_messages(session_id, chat_id, limit=6):
+    """The chat's last messages (oldest first), for conversation memory."""
+    if not chat_id:
+        return []
+    rows = _conn().execute("SELECT role, content FROM messages WHERE session_id=? AND chat_id=? "
+                           "ORDER BY created_at DESC, id DESC LIMIT ?", (session_id, chat_id, limit)).fetchall()
+    return [dict(r) for r in reversed(rows)]
 
 
 def list_messages(session_id):
@@ -396,6 +524,7 @@ def delete_all():
     SQLite rewrite the file, so deleted text doesn't linger in free pages or the write-ahead log."""
     with _write() as c:
         c.execute("DELETE FROM chunks")
+        c.execute("DELETE FROM notes_cache")
         c.execute("DELETE FROM documents")
         c.execute("DELETE FROM messages")
         c.execute("DELETE FROM chats")

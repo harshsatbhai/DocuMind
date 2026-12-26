@@ -1721,17 +1721,25 @@ function DropOverlay({ show }) {
 }
 
 // While the AI reasons before answering: "Thinking... 12s", with a soft shimmer on the word.
-function ThinkingNow({ since }) {
+function ThinkingNow({ since, progress }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => tick(n => n + 1), 1000);
     return () => clearInterval(t);
   }, []);
   const secs = Math.max(0, Math.floor((Date.now() - (since || Date.now())) / 1000));
+  const pct = progress && progress.total ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : null;
   return (
-    <div className="h-7 flex items-center gap-2 text-sm" role="status" aria-live="polite">
-      <span className="thinking-shimmer font-medium">Thinking…</span>
-      <span className="tabular-nums text-xs text-gray-400 dark:text-gray-500">{secs}s</span>
+    <div className="min-h-7 flex flex-col justify-center gap-1.5" role="status" aria-live="polite">
+      <div className="flex items-center gap-2 text-sm">
+        <span className="thinking-shimmer font-medium">{progress ? `${progress.label}…` : 'Thinking…'}</span>
+        <span className="tabular-nums text-xs text-gray-400 dark:text-gray-500">{secs}s</span>
+      </div>
+      {pct !== null && (
+        <div className="w-56 h-1 rounded-full bg-gray-200 dark:bg-gray-800 overflow-hidden" aria-hidden="true">
+          <div className="h-full rounded-full bg-blue-500 transition-[width] duration-500 ease-out" style={{ width: `${Math.max(4, pct)}%` }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -3317,13 +3325,18 @@ export default function App() {
       let streamed = false;
       let finished = false;
       let thinkingSince = 0;
+      let readParts = 0;
       const thoughtFor = () => (thinkingSince ? Math.max(1, Math.round((Date.now() - thinkingSince) / 1000)) : undefined);
       const handle = (ev) => {
-        if (ev.type === 'thinking') {
-          if (!thinkingSince) {
-            thinkingSince = Date.now();
-            setAnswer({ content: '', thinking: true, thinkingSince });
-          }
+        if (ev.type === 'progress') {
+          // Whole-document analysis: reading every part of a long document before answering.
+          if (!thinkingSince) thinkingSince = Date.now();
+          if (ev.read) readParts = ev.read;
+          else if (ev.total) readParts = ev.total;
+          setAnswer({ content: '', thinking: true, thinkingSince, progress: { label: ev.label, done: ev.done || 0, total: ev.total || 0 }, readParts });
+        } else if (ev.type === 'thinking') {
+          if (!thinkingSince) thinkingSince = Date.now();
+          setAnswer({ content: '', thinking: true, thinkingSince, progress: null, readParts });
         } else if (ev.type === 'partial') {
           if (!streamed && thinkingSince) setAnswer({ thinking: false, thoughtFor: thoughtFor() });
           streamed = true;
@@ -4188,10 +4201,12 @@ export default function App() {
                       />
                     ) : (
                       msg.thinking && !msg.content
-                        ? <ThinkingNow since={msg.thinkingSince} />
+                        ? <ThinkingNow since={msg.thinkingSince} progress={msg.progress} />
                         : <>
                             {msg.thoughtFor && (
-                              <p className="mb-1.5 text-xs text-gray-400 dark:text-gray-500 select-none">Thought for {msg.thoughtFor}s</p>
+                              <p className="mb-1.5 text-xs text-gray-400 dark:text-gray-500 select-none">
+                                {msg.readParts ? `Read the whole document in ${msg.readParts} part${msg.readParts === 1 ? '' : 's'} · ${msg.thoughtFor}s` : `Thought for ${msg.thoughtFor}s`}
+                              </p>
                             )}
                             <AnswerText html={msg.content} animate={!!msg.animate} live={!!msg.live} follow={followLine} />
                           </>

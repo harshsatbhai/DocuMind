@@ -766,6 +766,180 @@ def _instructions(session_id, question: str, doc_ids, context: str):
     return HELP_SYSTEM_PROMPT, "No documents have been uploaded yet."
 
 
+# ---- Conversation memory: follow-ups ("tell me more about the second one") are understood.
+HISTORY_TURNS = 3          # exchanges sent with a new question
+HISTORY_CHARS = 4500       # ~1,500 tokens at most, so the document keeps most of the window
+_FOLLOW_UP = re.compile(
+    r"^\s*(and|also|but|so|then|or|plus)\b|^\s*(what|how)\s+about\b|^\s*(why|how|really|which)\W*$"
+    r"|\b(it|its|that|those|these|they|them|their|he|him|his|she|her|this\s+one|that\s+one|the\s+other|"
+    r"the\s+(first|second|third|fourth|fifth|last|same|previous|former|latter|above)(\s+(one|ones|point|item|part|option))?)\b"
+    r"|\b(more|elaborate|continue|go\s+on|expand|in\s+detail|again)\b", re.I)
+REWRITE_PROMPT = """Rewrite the user's latest question so that it can be understood on its own, without the conversation.
+Replace words like "it", "that", "the second one" or "and in Q4?" with what they refer to in the conversation.
+If the question is already complete, return it unchanged. Reply with the rewritten question only, in English, on one line."""
+_TAGS = re.compile(r"<[^>]+>")
+
+
+def _plain(text: str) -> str:
+    import html as _html
+    return " ".join(_html.unescape(_TAGS.sub(" ", text or "")).split())
+
+
+def _history(session_id, chat_id) -> list:
+    """The chat's last few exchanges, [(question, answer as plain text)], oldest first."""
+    if not session_id or not chat_id:
+        return []
+    pairs, asked = [], None
+    for m in storage.recent_messages(session_id, chat_id, HISTORY_TURNS * 2 + 1):
+        if m["role"] == "user":
+            asked = m["content"]
+        elif asked is not None:
+            pairs.append((asked, _plain(m["content"])))
+            asked = None
+    return pairs[-HISTORY_TURNS:]
+
+
+def _history_block(pairs) -> str:
+    """The conversation so far, newest last, within HISTORY_CHARS (oldest exchanges dropped first)."""
+    lines = [f"User: {q[:600]}\nDocuMind: {a[:900] + ('…' if len(a) > 900 else '')}" for q, a in pairs]
+    while lines and sum(len(l) for l in lines) > HISTORY_CHARS:
+        lines.pop(0)
+    return ("Earlier in this conversation (most recent last):\n" + "\n\n".join(lines)) if lines else ""
+
+
+def _standalone(question: str, pairs) -> str:
+    """A follow-up rewritten as a complete question, for searching the documents."""
+    if not pairs or not _FOLLOW_UP.search(question or ""):
+        return question
+    convo = "\n".join(f"User: {q[:300]}\nDocuMind: {a[:500]}" for q, a in pairs[-2:])
+    try:
+        out = ai.chat(REWRITE_PROMPT, f"Conversation:\n{convo}\n\nLatest question: {question}")
+        hider = getattr(out, "redactor", None)
+        if hider and hider.count:
+            out = hider.restore(out, "full", html_escape=False)
+        out = next((l.strip().strip('"') for l in str(out).splitlines() if l.strip()), "")
+        if 3 <= len(out) <= 300:
+            return out
+    except Exception as e:
+        print(f"Couldn't rewrite the follow-up: {e}")
+    return f"{pairs[-1][0]} {question}"          # fall back: search with the previous question too
+
+
+# ---- Whole-document analysis: broad questions on documents too long for the window read every part.
+_WHOLE = re.compile(
+    r"\b(summar\w*|overview|analy[sz]\w*|review|tl;?dr|gist|recap)\b|\bkey\s+(points|findings|takeaways|facts)\b"
+    r"|\bmain\s+(points|ideas|findings|topics|themes)\b|what('s|\s+is)\s+(this|the|it)\b.*\babout\b"
+    r"|\b(explain|describe|go\s+through|walk\s+me\s+through)\s+(this|the|whole|entire|all)\b"
+    r"|\b(whole|entire|full)\s+(document|file|pdf|report|paper|book|contract)\b|\b(all|every)\s+(sections?|chapters?|pages?)\b", re.I)
+NOTES_PROMPT = """You are taking notes on one part of a longer document, so that someone can answer questions about the WHOLE document later from your notes alone.
+Write at most 250 words of plain-text notes in English, as a numbered list. Capture:
+1. the topics this part covers;
+2. key facts, names, numbers, amounts, dates and decisions, copied exactly;
+3. obligations, risks, problems and conclusions;
+4. the page numbers they come from (from the [Source: ... | page N] lines).
+Only write what is in the text. No introduction: just the notes."""
+COMBINE_PROMPT = """These are notes on consecutive parts of a long document. Merge them into one set of notes of at most 400 words, as a numbered list in English, keeping every important fact, name, number, date, decision and page number. Only write what is in the notes."""
+NOTES_VERSION = "1"
+MAX_PARTS = 60
+_PAGE = re.compile(r"\|\s*page\s+(\d+)", re.I)
+
+
+def _part_chars() -> int:
+    """Text per part: what fits in the window beside the note-taking instructions and the notes."""
+    try:
+        s = ai.load_settings()
+        tokens = 30000 if s.get("provider") == "nvidia" else int(s.get("ollama_context") or 16384)
+    except Exception:
+        tokens = 16384
+    return max(6000, min(30000, (tokens - 2600) * 3))
+
+
+def _whole_document_parts(session_id, question: str, doc_ids, think: bool, reserve: int):
+    """For a broad question on documents too long for one answer: their text in parts, in order
+    ([{doc_id, filename, label, text}]); [] when the question isn't broad or everything fits anyway."""
+    if not (session_id and doc_ids and _WHOLE.search(question or "")):
+        return []
+    docs = [d for d in reversed(storage.list_documents(session_id)) if d["doc_id"] in set(doc_ids)]
+    texts = {d["doc_id"]: storage.chunk_texts(d["doc_id"]) for d in docs}
+    if sum(len(c) for t in texts.values() for c in t) <= _context_budget(think, reserve):
+        return []                                   # fits: the whole text goes in as it is
+    size, parts = _part_chars(), []
+    for d in docs:
+        buf, used = [], 0
+        def flush():
+            if not buf:
+                return
+            pages = [int(p) for c in buf for p in _PAGE.findall(c.split("\n", 1)[0])]
+            where = (f"pages {min(pages)}–{max(pages)}" if min(pages) != max(pages) else f"page {pages[0]}") if pages \
+                else f"part {sum(1 for p in parts if p['doc_id'] == d['doc_id']) + 1}"
+            parts.append({"doc_id": d["doc_id"], "filename": d["filename"], "label": f"{d['filename']}, {where}",
+                          "where": where, "text": "\n\n".join(buf)})
+        for c in texts[d["doc_id"]]:
+            if buf and used + len(c) > size:
+                flush(); buf, used = [], 0
+            buf.append(c); used += len(c) + 2
+        flush()
+    return parts
+
+
+def _notes_for(part) -> str:
+    import hashlib as _h
+    s = ai.load_settings()
+    model = s.get("ollama_chat_model") if s.get("provider") == "ollama" else ai.NVIDIA_CHAT_MODEL
+    key = f"{part['doc_id']}:" + _h.sha1(f"{NOTES_VERSION}|{model}|{part['text']}".encode()).hexdigest()
+    cached = storage.get_notes(key)
+    if cached:
+        return cached
+    out = ai.chat(NOTES_PROMPT, f"Document: {part['filename']} ({part['where']})\n\n{part['text']}")
+    hider = getattr(out, "redactor", None)
+    notes = hider.restore(out, "full", html_escape=False) if hider and hider.count else str(out)
+    notes = ai._THINK.sub("", notes).strip()
+    if notes:
+        storage.put_notes(key, notes)              # stored on this computer only, removed with the document
+    return notes
+
+
+def _read_whole(parts, budget: int):
+    """Reads every part (notes per part, combined if they're still too long). Yields
+    ("progress", label) while working and finally ("context", text)."""
+    shown = parts[:MAX_PARTS]
+    notes = [None] * len(shown)
+    online = ai.load_settings().get("provider") == "nvidia"
+    if online:                                      # NVIDIA: three parts at a time
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {pool.submit(_notes_for, p): i for i, p in enumerate(shown)}
+            done = 0
+            for f in as_completed(futures):
+                notes[futures[f]] = f.result(); done += 1
+                yield "progress", {"label": f"Reading the whole document: part {done} of {len(shown)}", "done": done, "total": len(shown)}
+    else:
+        for i, p in enumerate(shown):
+            yield "progress", {"label": f"Reading the whole document: part {i + 1} of {len(shown)} ({p['where']})", "done": i, "total": len(shown)}
+            notes[i] = _notes_for(p)
+    blocks = [f"[Source: {p['filename']} | {p['where']} | notes]\n{n}" for p, n in zip(shown, notes) if n]
+    step = 1
+    while sum(len(b) for b in blocks) > budget and len(blocks) > 1:     # very long documents: merge notes
+        yield "progress", {"label": f"Combining the notes (step {step})", "done": 0, "total": 0}
+        groups, cur = [], []
+        for b in blocks:
+            if cur and sum(len(x) for x in cur) + len(b) > _part_chars():
+                groups.append(cur); cur = []
+            cur.append(b)
+        if cur:
+            groups.append(cur)
+        merged = []
+        for g in groups:
+            out = ai.chat(COMBINE_PROMPT, "\n\n".join(g))
+            first = g[0].split("\n", 1)[0].replace(" | notes]", "").replace("[Source: ", "")
+            last = g[-1].split("\n", 1)[0].split(" | ")[1] if " | " in g[-1].split("\n", 1)[0] else ""
+            merged.append(f"[Source: {first}{(' to ' + last) if len(g) > 1 else ''} | notes]\n{ai._THINK.sub('', str(out)).strip()}")
+        blocks, step = merged, step + 1
+    intro = ("These are notes on every part of the document(s), in order, so together they cover the whole text"
+             + (f" (the first {len(shown)} of {len(parts)} parts)" if len(parts) > len(shown) else "") + ".")
+    yield "context", intro + "\n\n" + "\n\n".join(blocks)
+
+
 def _for_documents(question: str) -> str:
     """The question, framed for the document instructions (an explicit nudge helps small models)."""
     return question + "\n\n(Answer from the document excerpts above.)"
@@ -814,29 +988,46 @@ async def query_stream(
     """Like /query, but the answer streams as it is written (like ChatGPT): one JSON object per line,
     {"type": "partial", "answer": "<the answer so far>"} several times a second, then
     {"type": "done", "answer": "<final answer>"} or {"type": "error", "detail": "..."}."""
-    context, photos = "", []
+    context, photos, parts = "", [], []
     retrieval_error = None
-    think = ai.should_think(question) and bool(doc_ids) and not _ABOUT_DOCUMIND.search(question or "")
+    # Conversation memory: a follow-up becomes a complete question for searching; recent exchanges go along.
+    pairs = await run_in_threadpool(_history, session_id, chat_id)
+    history = _history_block(pairs)
+    searched = await run_in_threadpool(_standalone, question, pairs) if doc_ids else question
+    think = ai.should_think(searched) and bool(doc_ids) and not _ABOUT_DOCUMIND.search(question or "")
     if session_id and doc_ids:
         try:
-            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids, think)
+            parts = await run_in_threadpool(_whole_document_parts, session_id, searched, doc_ids, think, len(history))
+            if not parts:
+                context, photos = await run_in_threadpool(_retrieve, session_id, searched, doc_ids, think, len(history))
         except ai.AIError as e:
             retrieval_error = str(e)
         except Exception as e:
             print(f"Search error: {e}")
-    system_prompt, note = _instructions(session_id, question, doc_ids, context)
+    system_prompt, note = _instructions(session_id, question, doc_ids, context or ("notes" if parts else ""))
     if system_prompt is HELP_SYSTEM_PROMPT:
-        context, photos = "", []          # a question about DocuMind itself: no excerpts needed
-    think = think and bool(context)
-    asked = _for_documents(question) if (context and system_prompt is ANSWER_SYSTEM_PROMPT) else question
-    user_prompt = _user_prompt(context, asked, note)
+        context, photos, parts = "", [], []          # a question about DocuMind itself: no excerpts needed
+    think = think and bool(context or parts)
+    asked = question if searched == question else f"{question}\n(In full: {searched})"
+    asked = _for_documents(asked) if ((context or parts) and system_prompt is ANSWER_SYSTEM_PROMPT) else asked
+    with_history = lambda ctx: (history + "\n\n" if history else "") + _user_prompt(ctx, asked, note)
+    user_prompt = with_history(context)
 
     def events():
         line = lambda obj: json.dumps(obj) + "\n"
         if retrieval_error:
             yield line({"type": "error", "detail": retrieval_error})
             return
+        nonlocal_prompt = user_prompt
         try:
+            if parts:
+                # Whole-document analysis: notes on every part first, then the answer from them.
+                for kind, value in _read_whole(parts, _context_budget(think, len(history))):
+                    if kind == "progress":
+                        yield line({"type": "progress", **value})
+                    else:
+                        nonlocal_prompt = with_history(value)
+                yield line({"type": "progress", "label": "Writing the answer", "done": len(parts), "total": len(parts), "read": min(len(parts), MAX_PARTS)})
             if photos:
                 # Questions about photos: the image model looks at them again (answered in one go).
                 if think:
@@ -844,7 +1035,7 @@ async def query_stream(
                 raw = ai.answer_with_images(system_prompt, _photo_prompt(photos, user_prompt), photos, think=think)
                 final = _finish(raw, getattr(raw, "redactor", None))
             else:
-                pieces, hider = ai.chat_stream(system_prompt, user_prompt, think=think)
+                pieces, hider = ai.chat_stream(system_prompt, nonlocal_prompt, think=think)
                 raw, sent, last = "", "", 0.0
                 thinking_shown = False
                 for piece in pieces:
@@ -891,10 +1082,19 @@ async def query(
     context = ""
     photos = []  # (filename, jpeg) the image model should look at again
     
-    think = ai.should_think(question) and bool(doc_ids) and not _ABOUT_DOCUMIND.search(question or "")
+    pairs = await run_in_threadpool(_history, session_id, chat_id)
+    history = _history_block(pairs)
+    searched = await run_in_threadpool(_standalone, question, pairs) if doc_ids else question
+    think = ai.should_think(searched) and bool(doc_ids) and not _ABOUT_DOCUMIND.search(question or "")
     if session_id and doc_ids and len(doc_ids) > 0:
         try:
-            context, photos = await run_in_threadpool(_retrieve, session_id, question, doc_ids, think)
+            parts = await run_in_threadpool(_whole_document_parts, session_id, searched, doc_ids, think, len(history))
+            if parts:
+                def read_all():
+                    return next(v for k, v in _read_whole(parts, _context_budget(think, len(history))) if k == "context")
+                context = await run_in_threadpool(read_all)
+            else:
+                context, photos = await run_in_threadpool(_retrieve, session_id, searched, doc_ids, think, len(history))
         except ai.AIError as e:
             raise HTTPException(status_code=400, detail=str(e))
         except Exception as e:
@@ -903,8 +1103,9 @@ async def query(
     system_prompt, note = _instructions(session_id, question, doc_ids, context)
     if system_prompt is HELP_SYSTEM_PROMPT:
         context, photos = "", []          # a question about DocuMind itself: no excerpts needed
-    asked = _for_documents(question) if (context and system_prompt is ANSWER_SYSTEM_PROMPT) else question
-    user_prompt = _user_prompt(context, asked, note)
+    asked = question if searched == question else f"{question}\n(In full: {searched})"
+    asked = _for_documents(asked) if (context and system_prompt is ANSWER_SYSTEM_PROMPT) else asked
+    user_prompt = (history + "\n\n" if history else "") + _user_prompt(context, asked, note)
 
     try:
         if photos:
@@ -969,7 +1170,7 @@ def _photos_to_look_at(results) -> list:
     return photos
 
 
-def _retrieve(session_id: str, question: str, doc_ids: list[str], think: bool = False):
+def _retrieve(session_id: str, question: str, doc_ids: list[str], think: bool = False, reserve: int = 0):
     """Returns (context text, photos for the image model)."""
     model = ai.embed_model_id()
     # Documents indexed with another provider's model (the user switched AI in Settings):
@@ -980,14 +1181,14 @@ def _retrieve(session_id: str, question: str, doc_ids: list[str], think: bool = 
             print(f"Re-embedding {doc['filename']} for {model}")
             storage.replace_embeddings(doc["doc_id"], model, ai.embed(texts, kind="passage"))
     q_emb = ai.embed([question], kind="query")[0]
-    results = storage.search_chunks(session_id, q_emb, doc_ids, model, top_k=15)
+    results = storage.search_chunks(session_id, q_emb, doc_ids, model, top_k=15, question=question)   # meaning + keywords
     photos = _photos_to_look_at(results)
     online = ai.load_settings()["provider"] == "nvidia"
     if photos:
         # The image model's window is smaller than the chat model's: keep its excerpts short.
         used = results[:8 if online else PHOTO_EXCERPTS]
         return "\n\n".join(r["content"] for r in used), photos
-    return _context_for(session_id, question, doc_ids, results, think), photos
+    return _context_for(session_id, question, doc_ids, results, think, reserve), photos
 
 
 _BROAD = re.compile(r"summar|overview|analy[sz]|review|explain|describe|key\s+points|main\s+points|tl;?dr|gist"
@@ -995,7 +1196,7 @@ _BROAD = re.compile(r"summar|overview|analy[sz]|review|explain|describe|key\s+po
                     r"|(this|the)\s+(document|file|pdf|report|paper)\b", re.I)
 
 
-def _context_budget(think: bool = False) -> int:
+def _context_budget(think: bool = False, reserve: int = 0) -> int:
     """How much document text (characters) fits beside the instructions, the answer and, when the
     model thinks first, its reasoning (they all share the context window)."""
     try:
@@ -1006,13 +1207,13 @@ def _context_budget(think: bool = False) -> int:
     except Exception:
         tokens = 16384
     room = 2048 + 1500 + (ai.THINK_ROOM if think else 0)
-    return max(4000, (tokens - room) * 3)                # ~3 characters per token
+    return max(4000, (tokens - room) * 3 - reserve)      # ~3 characters per token; reserve: the conversation
 
 
-def _context_for(session_id, question: str, doc_ids, results, think: bool = False) -> str:
+def _context_for(session_id, question: str, doc_ids, results, think: bool = False, reserve: int = 0) -> str:
     """The excerpts the AI reads. Small documents: all of them, in order, so "analyze this" sees the
     whole document. Larger ones: the best matches; for broad questions, plus each document's opening."""
-    budget = _context_budget(think)
+    budget = _context_budget(think, reserve)
     newest_first = [d["doc_id"] for d in reversed(storage.list_documents(session_id)) if d["doc_id"] in set(doc_ids)]
     whole = {d: storage.chunk_texts(d) for d in newest_first}
     if sum(len(c) for texts in whole.values() for c in texts) <= budget:

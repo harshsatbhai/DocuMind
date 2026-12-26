@@ -23,8 +23,17 @@ if USE_POSTGRES:
     def copy_cached_document(*args, **kwargs):
         return None
 
-    def search_chunks(session_id, query_embedding, doc_ids, embed_model, top_k=15):
-        return _pg.search_chunks(session_id, query_embedding, doc_ids, top_k=top_k)
+    def search_chunks(session_id, query_embedding, doc_ids, embed_model, top_k=15, question=None):
+        return _pg.search_chunks(session_id, query_embedding, doc_ids, top_k=top_k)   # meaning only
+
+    def recent_messages(session_id, chat_id, limit=6):
+        return []
+
+    def get_notes(key):
+        return None
+
+    def put_notes(key, notes):
+        pass
 
     def documents_with_other_model(doc_ids, embed_model):
         return []
@@ -93,7 +102,7 @@ if USE_POSTGRES:
         return None
 else:
     from .store_sqlite import (  # noqa: F401
-        add_messages, chunk_texts, clear_session, copy_cached_document, delete_all, delete_chat, delete_document,
+        add_messages, chunk_texts, clear_session, get_notes, put_notes, recent_messages, copy_cached_document, delete_all, delete_chat, delete_document,
         document_chunks, documents_with_other_model, first_chunks, get_document, init_db, insert_document,
         last_session, list_chats, list_documents, list_messages, load_image, load_original, pin_chat, rename_chat,
         rename_document, replace_embeddings, save_image, save_original, search_chunks,
