@@ -403,7 +403,33 @@ def image_for_vision(file_bytes: bytes) -> bytes:
 # ---------------------------------------------------------------------------
 # PDF
 # ---------------------------------------------------------------------------
-def _chunk_pdf(file_bytes: bytes, filename: str, progress=None):
+MAX_PDF_PICTURES = 60   # pictures looked at per PDF (the image model reads at most MAX_PICTURES_FOR_IMAGE_MODEL)
+
+
+def _pdf_page_pictures(pdf, index: int) -> list:
+    """PNG bytes of the pictures placed on one page (big enough to matter). Call holding PDFIUM."""
+    out = []
+    page = pdf[index]
+    try:
+        for obj in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+            try:
+                w, h = obj.get_px_size()
+                if min(w, h) < MIN_PICTURE_SIDE:
+                    continue
+                image = obj.get_bitmap(render=False).to_pil()
+                if image.mode not in ("RGB", "L"):
+                    image = image.convert("RGB")
+                buf = io.BytesIO()
+                image.save(buf, format="PNG")
+                out.append(buf.getvalue())
+            except Exception:
+                continue          # an image pdfium can't decode: skip it
+    finally:
+        page.close()
+    return out
+
+
+def _chunk_pdf(file_bytes: bytes, filename: str, progress=None, describe=None):
     """Fast PDF path.
 
     1. Text layer: pdfium (Chrome's PDF engine) reads every page, typically several times faster
@@ -432,6 +458,29 @@ def _chunk_pdf(file_bytes: bytes, filename: str, progress=None):
                 report("reading", i + 1, total)
 
         weak = [i for i, p in enumerate(pages) if len(p.strip()) < 20]
+        # Photos and charts placed on pages with text (only when the image model is on).
+        # A logo repeated on every page counts once toward the limit, and after DECORATION_SLIDES
+        # pages it's known to be decoration, so later copies aren't kept at all.
+        pictures = []
+        if describe:
+            weak_set, seen, count = set(weak), {}, 0
+            for i in range(total):
+                if i in weak_set or count >= MAX_PDF_PICTURES:
+                    continue
+                with PDFIUM:
+                    found = _pdf_page_pictures(pdf, i)
+                blobs = []
+                for blob in found:
+                    sha = hashlib.sha1(blob).hexdigest()
+                    seen[sha] = seen.get(sha, 0) + 1
+                    if seen[sha] == 1:
+                        if count >= MAX_PDF_PICTURES:
+                            continue
+                        count += 1
+                    if seen[sha] <= DECORATION_SLIDES:
+                        blobs.append(blob)
+                if blobs:
+                    pictures.append((i + 1, f"page {i + 1} | picture", blobs))
         if limits.ENFORCED and len(weak) > limits.MAX_OCR_PAGES:
             raise ValueError(
                 f"This PDF has {len(weak)} pages without a text layer (scanned or blank) that need OCR; "
@@ -459,14 +508,22 @@ def _chunk_pdf(file_bytes: bytes, filename: str, progress=None):
         with PDFIUM:
             pdf.close()
 
-    if not any(p.strip() for p in pages):
+    picture_chunks = _picture_chunks(filename, pictures, describe, progress)
+    if not any(p.strip() for p in pages) and not picture_chunks:
         raise ValueError("Failed to extract text from PDF. Please check your file.")
     chunks = []
     splitter = _prose_splitter()
+    by_page = {}
+    for c in picture_chunks:
+        m = re.search(r"\| page (\d+) \|", c.split("\n", 1)[0])
+        by_page.setdefault(int(m.group(1)) if m else 0, []).append(c)
     for n, page in enumerate(pages, start=1):
         if page.strip():
             for piece in splitter.split_text(page):
                 chunks.append(_header(filename, f"page {n}") + "\n" + piece)
+        chunks += by_page.pop(n, [])       # a page's pictures follow its text
+    for rest in by_page.values():
+        chunks += rest
     return chunks
 
 
@@ -500,16 +557,38 @@ def _table_records(rows, header=None):
     return header, records
 
 
-def _chunk_docx(file_bytes: bytes, filename: str):
+def _chunk_docx(file_bytes: bytes, filename: str, describe=None, progress=None):
     with _OOXML_LOCK:
-        return _chunk_docx_locked(file_bytes, filename)
+        chunks, pictures = _chunk_docx_locked(file_bytes, filename)
+    return chunks + _picture_chunks(filename, pictures, describe, progress)
+
+
+_BLIP = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
+_EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+
+
+def _docx_pictures(el, d) -> list:
+    """The pictures in a paragraph or table (bytes), in order."""
+    out = []
+    for blip in el.iter(_BLIP):
+        rid = blip.get(_EMBED)
+        part = d.part.related_parts.get(rid) if rid else None
+        blob = getattr(part, "blob", None)
+        if blob:
+            out.append(blob)
+    return out
 
 
 def _chunk_docx_locked(file_bytes: bytes, filename: str):
     d = docx.Document(io.BytesIO(file_bytes))
-    path, blocks = [], []
+    path, blocks, pictures = [], [], []
     for el in d.element.body.iterchildren():
         tag = el.tag.rsplit("}", 1)[-1]
+        if tag in ("p", "tbl"):
+            for blob in _docx_pictures(el, d):
+                n = len(pictures) + 1
+                where = " > ".join(path)
+                pictures.append((n, f"{where} | picture {n}" if where else f"picture {n}", [blob]))
         if tag == "p":
             p = Paragraph(el, d)
             text = p.text.strip()
@@ -530,7 +609,22 @@ def _chunk_docx_locked(file_bytes: bytes, filename: str):
             header, records = _table_records(rows)
             if records:
                 blocks.append((" > ".join(path), "Table:\n" + "\n".join(records)))
-    return _pack_blocks(blocks, filename)
+    return _pack_blocks(blocks, filename), pictures
+
+
+def _picture_chunks(filename: str, pictures: list, describe, progress) -> list:
+    """Chunks for pictures inside a document: what the image model (and OCR) read in each.
+    pictures: [(n, label, [picture bytes])]. Same rules as pictures on slides."""
+    if not pictures:
+        return []
+    texts = _read_slide_pictures(pictures, describe, progress)
+    labels = {n: label for n, label, _ in pictures}
+    chunks, splitter = [], _prose_splitter()
+    for n in sorted(texts):
+        for text in texts[n]:
+            for piece in (splitter.split_text(text) if len(text) > PROSE_SIZE else [text]):
+                chunks.append(_header(filename, labels[n]) + "\n" + piece)
+    return chunks
 
 
 def _chunk_frame(df: pd.DataFrame, filename: str, where: str):
@@ -1311,16 +1405,16 @@ def _chunk_plain(text: str, filename: str):
 # ---------------------------------------------------------------------------
 def parse_file_to_chunks(file_bytes: bytes, filename: str, progress=None, describe=None) -> list[str]:
     """progress(stage, done, total) is called during long steps (PDF reading and OCR).
-    describe(jpeg, kind, where) -> text: the local image model, for pictures on slides that need it
+    describe(jpeg, kind, where) -> text: the image model, for pictures in slides, Word files and PDFs that need it
     ("chart" for screenshots of charts and tables, "photo" for pictures without text); None if off."""
     name = os.path.basename(filename)
     lower = name.lower()
     ext = os.path.splitext(lower)[1]
 
     if ext == ".pdf":
-        chunks = _chunk_pdf(file_bytes, name, progress)
+        chunks = _chunk_pdf(file_bytes, name, progress, describe)
     elif ext == ".docx":
-        chunks = _chunk_docx(file_bytes, name)
+        chunks = _chunk_docx(file_bytes, name, describe, progress)
     elif ext == ".xlsx":
         chunks = _chunk_xlsx(file_bytes, name)
     elif ext == ".csv":
