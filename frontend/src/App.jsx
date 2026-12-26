@@ -2459,6 +2459,27 @@ export default function App() {
   const [chatToDelete, setChatToDelete] = useState(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showDocsTable, setShowDocsTable] = useState(false);
+  // Mac: the traffic lights hide in full screen, so the sidebar and search buttons move to the left edge.
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  useEffect(() => {
+    if (!isDesktop || !isMacOS) return undefined;
+    let alive = true;
+    let unlisten = null;
+    (async () => {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const win = getCurrentWindow();
+        const check = async () => {
+          try { const f = await win.isFullscreen(); if (alive) setIsFullscreen(f); } catch { /* not available */ }
+        };
+        await check();
+        const stop = await win.onResized(check);
+        if (alive) unlisten = stop; else stop();
+      } catch { /* not running in the desktop app */ }
+    })();
+    return () => { alive = false; if (unlisten) unlisten(); };
+  }, []);
+  const roomForLights = isDesktop && isMacOS && !isFullscreen;
   const [renamingDoc, setRenamingDoc] = useState(null);
   const [docMenuFor, setDocMenuFor] = useState(null);
   const [viewing, setViewing] = useState(null);       // { kind: 'file' | 'chunks', doc, origin }
@@ -3356,9 +3377,6 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            {!canCloseSettings && (
-              <p role="status" className="-mt-2 mb-4 text-xs text-amber-700 dark:text-amber-400">{closeHint}</p>
-            )}
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
               {settingsForm.provider === 'nvidia'
                 ? 'With online AI, your document text, questions and images are sent to NVIDIA.'
@@ -3537,8 +3555,8 @@ export default function App() {
             While the sidebar is open this area is as wide as the sidebar, so the chat tabs start above the chat. */}
         <div
           data-tauri-drag-region
-          className={`flex items-center gap-1 h-full shrink-0 transition-[width] duration-300 ease-out ${isDesktop && isMacOS ? 'pl-[92px]' : 'pl-3'}`}
-          style={{ width: sidebarOpen ? 320 : (isDesktop && isMacOS ? 172 : 92) }}
+          className={`flex items-center gap-1 h-full shrink-0 transition-[width,padding] duration-300 ease-out ${roomForLights ? 'pl-[92px]' : 'pl-3'}`}
+          style={{ width: sidebarOpen ? 320 : (roomForLights ? 172 : 92) }}
         >
           <button
             type="button"
@@ -3600,7 +3618,7 @@ export default function App() {
         >
         <div className="w-80 h-full flex flex-col px-6 pb-6 pt-2">
 
-          <h1 className="font-semibold text-gray-900 dark:text-white text-lg leading-tight tracking-tight mb-6 shrink-0">DocuMind</h1>
+          <h1 className="font-semibold text-gray-900 dark:text-white text-xl leading-tight tracking-tight mb-6 shrink-0">DocuMind</h1>
           
           <h2 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wider mb-4 shrink-0">DOCUMENTS</h2>
           
@@ -3806,22 +3824,7 @@ export default function App() {
                 >
                   {selectedDocs.size === 1 ? 'Active document' : 'Active documents'}: {selectedDocs.size}
                 </button>
-              ) : documents.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowDocsTable(true)}
-                  title="Choose documents to search"
-                  className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-400 rounded-md text-xs font-medium border border-gray-200 dark:border-gray-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                >
-                  <div className="w-1.5 h-1.5 bg-gray-400 rounded-full"></div>
-                  General Mode
-                </button>
-              ) : (
-                <div className="flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-md text-xs font-medium border border-gray-200 dark:border-gray-700">
-                  <div className="w-1.5 h-1.5 bg-gray-400 rounded-full"></div>
-                  General Mode
-                </div>
-              )}
+              ) : null}
             </div>
 
             <div className="flex items-center gap-1">
@@ -3851,7 +3854,7 @@ export default function App() {
             {messages.length === 0 && !isTyping ? (
               <div key={activeChat.id} className="h-full flex flex-col items-center justify-center text-center px-6 pb-10 empty-in">
                 <Logo className="w-[72px] h-[72px] mb-6 drop-shadow-sm" />
-                <h2 className="text-2xl font-semibold tracking-tight text-gray-800 dark:text-gray-100 max-w-md text-balance">
+                <h2 className="text-[27px] leading-snug font-semibold tracking-tight text-gray-800 dark:text-gray-100 max-w-lg text-balance">
                   Get answers from your PDFs, spreadsheets, slides and photos
                 </h2>
               </div>
