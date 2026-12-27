@@ -1658,15 +1658,46 @@ function chatTitle(question, limit = 40) {
   return word.replace(/[ ,.;:?!]+$/, '') + '…';
 }
 
-// Answer HTML in display lines: code blocks stay whole, blank lines become one gap.
+// Numbered points written on one line ("1. Revenue rose... 2. Gross margin... 3. Net income...")
+// go on lines of their own, whatever model wrote the answer. Only a run that counts up from 1 is
+// split, so figures like "$9.84 million" or "11.2%" are never touched.
+function splitPoints(line) {
+  const first = /(^|\s)1\.\s+(?=\S)/.exec(line);
+  if (!first) return [line];
+  const starts = [first.index + first[1].length];
+  for (let n = 2; n < 100; n += 1) {
+    const re = new RegExp(`\\s${n}\\.\\s+(?=\\S)`, 'g');
+    re.lastIndex = starts[starts.length - 1] + 2;
+    const m = re.exec(line);
+    if (!m) break;
+    starts.push(m.index + 1);
+  }
+  if (starts.length < 2) return [line];
+  const parts = [line.slice(0, starts[0])];
+  starts.forEach((at, i) => parts.push(line.slice(at, starts[i + 1])));
+  return parts.map(p => p.trim()).filter(Boolean);
+}
+
+// A numbered point as its own block: the number hangs at the left, wrapped lines line up with the text.
+const pointHtml = (line) => {
+  const m = /^(\d{1,2}\.)\s+([\s\S]*)$/.exec(line);
+  return m ? `<div class="answer-point"><span class="answer-num">${m[1]}</span><span class="answer-point-text">${m[2]}</span></div>` : line;
+};
+
+// Answer HTML in display lines: code blocks stay whole, blank lines become one gap, headings and
+// numbered points each get a line of their own.
 function answerLines(html) {
   const out = [];
   String(html || '').split(/(<pre[\s\S]*?<\/pre>)/i).forEach((part) => {
     if (/^<pre/i.test(part)) { out.push({ html: part }); return; }
+    part = part.replace(/\s*(<h[34][^>]*>)/gi, '\n$1').replace(/(<\/h[34]>)\s*/gi, '$1\n');
     part.split('\n').forEach((line) => {
       if (line.trim() === '') {
         if (out.length && !out[out.length - 1].gap) out.push({ gap: true });
-      } else out.push({ html: line });
+      } else if (/^\s*<h[34]/i.test(line)) {
+        if (out.length && out[out.length - 1].gap) out.pop();    // the heading's own spacing is enough
+        out.push({ html: line.trim() });
+      } else splitPoints(line.trim()).forEach(p => out.push({ html: pointHtml(p) }));
     });
   });
   while (out.length && out[out.length - 1].gap) out.pop();
@@ -1802,7 +1833,7 @@ function AnswerText({ html, animate, live, follow }) {
     return () => clearInterval(timer);
   }, [animate, live, html]);
   return (
-    <div ref={ref} className="chat-answer w-full text-[15px] leading-7 text-gray-800 dark:text-gray-200 [&_h3]:text-xl [&_h3]:font-semibold [&_h3]:mt-1 [&_h3]:mb-1 [&_h4]:text-base [&_h4]:font-semibold [&_h4]:mt-1">
+    <div ref={ref} className="chat-answer w-full text-[15px] leading-7 text-gray-800 dark:text-gray-200">
       {shown.map((l, i) => (l.gap
         ? <div key={i} className="h-3" aria-hidden="true" />
         : <div key={i} dangerouslySetInnerHTML={{ __html: l.html }} />))}

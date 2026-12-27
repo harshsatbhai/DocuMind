@@ -84,6 +84,35 @@ html.dark body {
 }
 
 /* Code in DocuMind answers */
+/* Answers: headings, subheadings and numbered points look the same whichever model wrote them */
+.chat-answer h3 {
+  font-size: 1.4rem;            /* 22.4px */
+  line-height: 1.35;
+  font-weight: 600;
+  margin: 0.25rem 0 0.5rem;
+}
+.chat-answer h4 {
+  font-size: 1.15rem;           /* 18.4px */
+  line-height: 1.4;
+  font-weight: 600;
+  margin: 1.1rem 0 0.35rem;
+}
+.chat-answer > div:first-child h3,
+.chat-answer > div:first-child h4 { margin-top: 0; }
+.chat-answer .answer-point {
+  display: flex;
+  gap: 0.5em;
+  margin-top: 0.55rem;          /* a little room between points */
+}
+.chat-answer h4 + .answer-point,
+.chat-answer > div:has(h4) + div .answer-point { margin-top: 0.2rem; }
+.chat-answer .answer-num {
+  flex: none;
+  min-width: 1.3em;
+  font-variant-numeric: tabular-nums;
+}
+.chat-answer .answer-point-text { min-width: 0; }
+
 .chat-answer pre {
   margin: 0.5rem 0;
   padding: 0.75rem 1rem;

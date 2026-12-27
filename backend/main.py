@@ -85,6 +85,11 @@ def clean_llm_response(text: str) -> str:
     text = re.sub(r"<code>.*?</code>", lambda m: keep(m.group(0)), text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"`([^`\n]+)`", lambda m: keep("<code>" + html.escape(m.group(1)) + "</code>"), text)
 
+    # Markdown headings become DocuMind's headings, so every model's answers look the same:
+    # "# Title" / "## Title" -> <h3>, "### Section" and deeper -> <h4>, a line that is only bold -> <h4>.
+    text = re.sub(r"^[ \t]*#{1,2}[ \t]+(.+?)[ \t#]*$", lambda m: f"<h3>{m.group(1).replace('**', '').strip()}</h3>", text, flags=re.MULTILINE)
+    text = re.sub(r"^[ \t]*#{3,6}[ \t]+(.+?)[ \t#]*$", lambda m: f"<h4>{m.group(1).replace('**', '').strip()}</h4>", text, flags=re.MULTILINE)
+    text = re.sub(r"^[ \t]*\*\*([^*\n]{2,80}?)\*\*:?[ \t]*$", r"<h4>\1</h4>", text, flags=re.MULTILINE)
     text = text.replace("**", "")
     text = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])", r"\1", text)   # *emphasis*
     text = re.sub(r"^[ \t]*[-*•–—][ \t]+", "", text, flags=re.MULTILINE)            # bullet markers
@@ -708,6 +713,8 @@ RULES FOR YOUR RESPONSE FORMATTING:
 4. Use slightly smaller font size for Subheadings by wrapping them in <h4></h4> HTML tags.
 5. Split long answers into paragraphs using a single empty line (two newline characters: \\n\\n). Do not use multiple empty lines.
 6. CRITICAL: When writing numbered lists, the number MUST be on the exact same line as the text. DO NOT put a newline after the number. Example: "1. Financial Analysis" NOT "1.\\nFinancial Analysis".
+   Put every numbered point on a line of its own (a newline before "2.", "3." and so on). Never run several points together in one paragraph.
+   For answers with several parts, start with one <h3> heading, then give each part an <h4> subheading followed by its numbered points.
 7. Show code inside <pre><code></code></pre> for blocks and <code></code> for short names, never with ``` fences. Inside them write < as &lt;, > as &gt; and & as &amp;, and copy the code exactly.
 
 """
@@ -752,6 +759,8 @@ RULES FOR YOUR RESPONSE FORMATTING:
 4. Use slightly smaller font size for Subheadings by wrapping them in <h4></h4> HTML tags.
 5. Split long answers into paragraphs using a single empty line (two newline characters: \\n\\n). Do not use multiple empty lines.
 6. CRITICAL: When writing numbered lists, the number MUST be on the exact same line as the text. DO NOT put a newline after the number. Example: "1. Financial Analysis" NOT "1.\\nFinancial Analysis".
+   Put every numbered point on a line of its own (a newline before "2.", "3." and so on). Never run several points together in one paragraph.
+   For answers with several parts, start with one <h3> heading, then give each part an <h4> subheading followed by its numbered points.
 7. Show code inside <pre><code></code></pre> for blocks and <code></code> for short names, never with ``` fences. Inside them write < as &lt;, > as &gt; and & as &amp;, and copy the code exactly.
 
 EXAMPLE USE CASES (Only use if explicitly asked):
