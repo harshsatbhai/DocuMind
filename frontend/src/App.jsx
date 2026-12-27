@@ -48,8 +48,8 @@ const OLLAMA_CHAT_MODELS = [
   { id: 'qwen3.5:9b', label: 'Qwen 3.5 9B', note: 'thinks, reads photos too, for 16 GB or more', weights: 6.6, cachePer1k: 0.07, sees: true, thinks: true },
   { id: 'gemma4:12b', label: 'Gemma 4 12B', note: 'thinks, reads photos too, for 16 GB or more', weights: 7.7, cachePer1k: 0.10, sees: true, thinks: true },
 ];
-// DocuMind's default local models (installed on first use). 8 GB computers: Qwen 3.5 4B reads images itself.
-const DEFAULT_LOCAL_MODELS = ['qwen3.5:4b', 'qwen3-vl:4b-thinking', 'embeddinggemma:300m'];
+// DocuMind's default local models: Qwen 3.5 4B also reads the images (Vision "Same as LLM").
+const DEFAULT_LOCAL_MODELS = ['qwen3.5:4b', 'embeddinggemma:300m'];
 // DocuMind's Models List, from the engine (GET /ollama/models). Until it arrives, the lists here are used.
 let MODEL_CATALOG = [];
 const setModelCatalog = (models) => { MODEL_CATALOG = models || []; };
@@ -339,15 +339,41 @@ function ModelProgress({ item }) {
   );
 }
 
+// The embedding model gets ready on its own; this line shows how far it is.
+function EmbeddingStatus({ emb }) {
+  const name = catalogFind(emb.model)?.label || emb.model;
+  const pct = emb.total ? Math.min(99, Math.round((emb.completed / emb.total) * 100)) : 0;
+  const text = {
+    waiting: `${name} downloads and loads by itself once Ollama is running.`,
+    downloading: `Downloading ${name} in the background${pct ? ` (${pct}%)` : ''}…`,
+    loading: `Loading ${name}…`,
+    ready: `${name} is downloaded and loaded.`,
+    error: emb.error || `${name} couldn't be set up.`,
+  }[emb.status] || '';
+  return (
+    <li className="flex gap-3">
+      <StepState done={emb.status === 'ready'} />
+      <div className="flex-1 min-w-0">
+        <div>Embedding model</div>
+        <p className={`mt-1 text-xs ${emb.status === 'error' ? 'text-red-700 dark:text-red-400' : 'text-gray-500 dark:text-gray-400'}`} aria-live="polite">{text}</p>
+      </div>
+    </li>
+  );
+}
+
 function OllamaSetup({ test, busy, onCheck, chosen }) {
   const [setup, setSetup] = useState(null);          // {installed, running, download}
   const [starting, setStarting] = useState(false);
   const [problem, setProblem] = useState('');
   const wasRunning = useRef(false);
   const wasDownloading = useRef(false);
+  const wasEmbBusy = useRef(false);
 
   const models = (test && test.models) || [];
-  const missing = models.filter(m => !m.installed).map(m => m.model).sort(byRole);
+  // the embedding model downloads and loads by itself: "Download models" is for the LLM and vision model
+  const isEmbed = (m) => modelRole(m) === 'Embedding model';
+  const missing = models.filter(m => !m.installed && !isEmbed(m.model)).map(m => m.model).sort(byRole);
+  const emb = setup && setup.embedding;
   const running = !!(setup ? setup.running : (test && test.provider === 'ollama' && test.code !== 'ollama_unreachable'));
   const installed = !!(setup && setup.installed) || running;
   const dl = setup && setup.download;
@@ -355,7 +381,7 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
   const modelsReady = running && test && test.provider === 'ollama' && test.code !== 'ollama_unreachable' && missing.length === 0;
   const ready = running && modelsReady;
   // before Ollama answers, the models chosen below (or the defaults) are the ones to download
-  const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : DEFAULT_LOCAL_MODELS)).slice().sort(byRole);
+  const toGet = (models.length ? missing : (chosen && chosen.length ? chosen : DEFAULT_LOCAL_MODELS)).filter(m => !isEmbed(m)).sort(byRole);
   const sizeGB = Math.max(1, Math.round(toGet.reduce((sum, m) => sum + (catalogFind(m)?.download_gb ?? MODEL_DOWNLOAD_GB[m] ?? 5), 0)));
   const shell = IS_WINDOWS ? 'PowerShell' : 'Terminal';
 
@@ -373,8 +399,11 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
         if (wasDownloading.current && !nowDownloading) onCheck();
         wasRunning.current = !!data.running;
         wasDownloading.current = nowDownloading;
+        const embBusy = !!(data.embedding && ['downloading', 'loading'].includes(data.embedding.status));
+        if (wasEmbBusy.current && !embBusy) onCheck();
+        wasEmbBusy.current = embBusy;
       }
-      timer = setTimeout(poll, (ok && data.download && data.download.running) ? 1000 : 3000);
+      timer = setTimeout(poll, (ok && ((data.download && data.download.running) || wasEmbBusy.current)) ? 1000 : 3000);
     };
     poll();
     return () => { stop = true; clearTimeout(timer); };
@@ -454,7 +483,7 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
           <li className="flex gap-3">
             <StepState done={modelsReady} />
             <div className="flex-1 min-w-0">
-              {modelsReady && !downloading ? (toGet.length === 0 && models.length === 2 ? 'Both models are downloaded.' : 'All models are downloaded.') : (
+              {modelsReady && !downloading ? 'Your models are downloaded.' : (
                 <>
                   <p>Download the models (one time, about {sizeGB} GB).</p>
                   {shownItems && (
@@ -492,6 +521,7 @@ function OllamaSetup({ test, busy, onCheck, chosen }) {
               )}
             </div>
           </li>
+          {emb && emb.model && emb.status !== 'idle' && <EmbeddingStatus emb={emb} />}
         </ol>
       )}
 
@@ -522,7 +552,7 @@ const THINKING_OPTIONS = [
 const LLM_FILTERS = [
   { id: 'all', label: 'All models' },
   { id: 'text', label: 'Text only' },
-  { id: 'image', label: 'Text + image' },
+  { id: 'image', label: 'Text + Image' },
 ];
 function LlmFilter({ value, onChange }) {
   const [open, setOpen] = useState(false);
@@ -714,6 +744,90 @@ const CATEGORY_NAME = { llm: 'LLM', vision: 'Vision model', embedding: 'Embeddin
 const SETTING_KEY = { llm: 'ollama_chat_model', vision: 'ollama_vision_model', embedding: 'ollama_embed_model' };
 
 // One model picker: the dropdown, what's in memory, and Load / Unload.
+// A model list that always opens below the box (a native list can open above it).
+// Takes the same <option>/<optgroup> children as a <select>.
+const textOf = (node) => React.Children.toArray(node).map(c => (typeof c === 'string' || typeof c === 'number') ? String(c) : (c && c.props ? textOf(c.props.children) : '')).join('');
+function flattenOptions(children, group = null, out = []) {
+  React.Children.toArray(children).forEach(c => {
+    if (!c || !c.props) return;
+    if (c.type === 'optgroup') { out.push({ header: c.props.label }); flattenOptions(c.props.children, c.props.label, out); }
+    else if (c.type === 'option') out.push({ value: String(c.props.value), label: textOf(c.props.children), group, disabled: !!c.props.disabled });
+    else if (c.type === React.Fragment) flattenOptions(c.props.children, group, out);
+  });
+  return out;
+}
+
+function ListBox({ value, onChange, children, className, label }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const wrap = useRef(null);
+  const list = useRef(null);
+  const items = flattenOptions(children);
+  const choices = items.filter(i => !i.header && !i.disabled);
+  const current = items.find(i => !i.header && i.value === String(value));
+  const id = useMemo(() => `lb-${Math.random().toString(36).slice(2, 8)}`, []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (wrap.current && !wrap.current.contains(e.target)) setOpen(false); };
+    document.addEventListener('mousedown', away);
+    setActive(Math.max(0, choices.findIndex(c => c.value === String(value))));
+    // the list opens below: bring it into view inside Settings if it reaches past the bottom
+    requestAnimationFrame(() => list.current && list.current.scrollIntoView({ block: 'nearest' }));
+    return () => document.removeEventListener('mousedown', away);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!open || active < 0 || !list.current) return;
+    const el = list.current.querySelector(`[data-i="${active}"]`);
+    if (el) el.scrollIntoView({ block: 'nearest' });
+  }, [active, open]);
+
+  const pick = (v) => { setOpen(false); if (v !== String(value)) onChange(v); };
+  const onKey = (e) => {
+    if (e.key === 'Escape') { if (open) { e.stopPropagation(); setOpen(false); } return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) { setOpen(true); return; }
+      setActive(a => Math.min(choices.length - 1, Math.max(0, a + (e.key === 'ArrowDown' ? 1 : -1))));
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (open && choices[active]) pick(choices[active].value); else setOpen(true);
+    } else if (e.key === 'Tab') setOpen(false);
+  };
+
+  return (
+    <div ref={wrap} className="relative">
+      <button type="button" className={`${className} flex items-center justify-between gap-2 text-left`}
+              aria-haspopup="listbox" aria-expanded={open} aria-controls={id} aria-label={label}
+              onClick={() => setOpen(o => !o)} onKeyDown={onKey}>
+        <span className="truncate">{current ? current.label : ''}</span>
+        <ChevronDown className={`w-4 h-4 shrink-0 text-gray-400 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <ul ref={list} id={id} role="listbox" aria-label={label}
+            className="absolute left-0 right-0 top-full mt-1 z-50 max-h-72 overflow-auto rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-lg py-1 text-sm">
+          {items.map((it, i) => it.header
+            ? <li key={`h-${it.header}-${i}`} role="presentation" className="px-4 pt-2 pb-1 text-xs font-semibold text-gray-500 dark:text-gray-400">{it.header}</li>
+            : (() => {
+                const ci = choices.indexOf(it);
+                const selected = it.value === String(value);
+                return (
+                  <li key={it.value} role="option" aria-selected={selected} aria-disabled={it.disabled || undefined} data-i={ci}
+                      onMouseMove={() => ci >= 0 && ci !== active && setActive(ci)}
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => !it.disabled && pick(it.value)}
+                      className={`${it.group ? 'pl-7' : 'pl-4'} pr-4 py-2 cursor-pointer flex items-center justify-between gap-2 ${it.disabled ? 'opacity-50 cursor-not-allowed' : ''} ${ci === active ? 'bg-blue-50 dark:bg-blue-900/30' : ''} ${selected ? 'font-medium text-blue-700 dark:text-blue-300' : 'text-gray-800 dark:text-gray-100'}`}>
+                    <span className="truncate">{it.label}</span>
+                    {selected && <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                  </li>
+                );
+              })())}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function ModelPicker({ title, hint, value, onChange, options, status, onLoad, onUnload, busy, extra, field, titleExtra }) {
   return (
     <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
@@ -721,9 +835,9 @@ function ModelPicker({ title, hint, value, onChange, options, status, onLoad, on
         <span className="flex items-center gap-1.5 text-sm font-medium text-gray-800 dark:text-gray-200">{title}{titleExtra}</span>
         {status}
       </div>
-      <select className={field} value={value} onChange={e => onChange(e.target.value)} aria-label={title}>
+      <ListBox className={field} value={value} onChange={onChange} label={title}>
         {options}
-      </select>
+      </ListBox>
       {extra}
       <div className="mt-2 flex items-center justify-between gap-3">
         <span className="text-xs text-gray-500 dark:text-gray-400">{hint}</span>
@@ -1182,6 +1296,24 @@ function OllamaSettings({ form, setForm, onSaved }) {
 
   const models = catalog?.models || [];
   const inCategory = (cat) => models.filter(m => m.category === cat);
+  // "model" and "model:latest" are the same model in Ollama
+  const sameName = (id) => String(id || '').toLowerCase().replace(/:latest$/, '');
+  const listedIn = (cat, id) => inCategory(cat).some(m => sameName(m.id) === sameName(id));
+  // A saved choice that's no longer in a list (e.g. a model DocuMind no longer offers) falls back to
+  // the recommended one, so it never shows up as a stray entry.
+  useEffect(() => {
+    if (!models.length) return;
+    const f = form;
+    const d = f.defaults || {};
+    const next = {};
+    if (f.ollama_chat_model && !listedIn('llm', f.ollama_chat_model)) next.ollama_chat_model = d.ollama_chat_model || 'qwen3.5:4b';
+    const chat = next.ollama_chat_model || f.ollama_chat_model;
+    const v = f.ollama_vision_model;
+    if (v && v !== 'same' && v !== 'off' && !listedIn('vision', v)) next.ollama_vision_model = d.ollama_vision_model || 'same';
+    if ((next.ollama_vision_model || v) === 'same' && !seesImages(chat)) next.ollama_vision_model = 'qwen3-vl:4b-thinking';
+    if (f.ollama_embed_model && !listedIn('embedding', f.ollama_embed_model)) next.ollama_embed_model = d.ollama_embed_model || 'embeddinggemma:300m';
+    if (Object.keys(next).length) { setForm(prev => ({ ...prev, ...next })); saveNow(next); }
+  }, [models]); // eslint-disable-line react-hooks/exhaustive-deps
   const entryFor = (id, cat) => models.find(m => m.id === id && m.category === cat) || models.find(m => m.id === id);
   const chatSees = seesImages(form.ollama_chat_model);
   const visionValue = form.ollama_vision_model || 'off';
@@ -1195,8 +1327,8 @@ function OllamaSettings({ form, setForm, onSaved }) {
   const ctx = CONTEXT_OPTIONS.find(c => c.id === form.ollama_context);
   const recCtx = CONTEXT_OPTIONS.find(c => c.id === rec.ollama_context);
   const field = "mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500";
-  const tag = (id, key) => id === saved[key] ? ' (default)' : (id === defaults[key] ? ' (recommended)' : '');
-  const optionText = (m, key) => `${m.label}${m.min_ram_gb && ram && m.min_ram_gb > ram ? ` (needs ${m.min_ram_gb} GB of memory)` : ''}${tag(m.id, key)}`;
+  const tag = (id, key) => (id === defaults[key] ? ' (recommended)' : '');
+  const optionText = (m, key) => `${m.label}${tag(m.id, key)}`;
   const noteOf = (id) => { const n = catalogFind(id)?.note; return n && n !== 'added by you' ? ` (${n})` : ''; };
   const needs16 = (id) => { const need = catalogFind(id)?.min_ram_gb || 0; return need >= 16 ? ` Best with ${need} GB of memory or more.` : ''; };
   // Settings that need no loading save themselves (only the context window waits for Save).
@@ -1211,14 +1343,14 @@ function OllamaSettings({ form, setForm, onSaved }) {
     const list = inCategory(cat)
       .filter(m => show === 'all' || kind(m) === show || m.id === current)
       .slice().sort((x, y) => cat === 'llm' ? ((x.download_gb || 0) - (y.download_gb || 0) || x.label.localeCompare(y.label)) : 0);
-    const listed = list.filter(m => m.source !== 'user_added');
-    const added = list.filter(m => m.source === 'user_added');
-    const missing = current && !inCategory(cat).some(m => m.id === current) && !['same', 'off'].includes(current);
+    const seen = new Set();
+    const once = (m) => { const k = sameName(m.id); if (seen.has(k)) return false; seen.add(k); return true; };
+    const listed = list.filter(m => m.source !== 'user_added').filter(once);
+    const added = list.filter(m => m.source === 'user_added').filter(once);
     return (
       <>
         {listed.map(m => <option key={m.id} value={m.id}>{optionText(m, key)}</option>)}
         {added.length > 0 && <optgroup label="Added by you">{added.map(m => <option key={m.id} value={m.id}>{m.id}{tag(m.id, key)}</option>)}</optgroup>}
-        {missing && <option value={current}>{current}</option>}
       </>
     );
   };
@@ -1398,16 +1530,16 @@ function OllamaSettings({ form, setForm, onSaved }) {
 
       {problem && <p className="text-xs rounded-lg p-2 text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-900/20" role="alert">{problem}</p>}
 
-      <div>
+      <div className="flex flex-col items-start gap-1.5">
         <button type="button" onClick={() => setWizard(true)}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
           <span aria-hidden="true" className="text-base leading-none">+</span> Add your models
         </button>
-        <span className="ml-3 text-xs text-gray-500 dark:text-gray-400">Use models you've already downloaded with Ollama.</span>
+        <span className="text-xs text-gray-500 dark:text-gray-400">Use models you've already downloaded with Ollama.</span>
       </div>
 
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-        <div className="text-sm font-medium text-gray-800 dark:text-gray-200">In memory now</div>
+        <div className="text-base font-semibold text-gray-800 dark:text-gray-200">In memory now</div>
         {!catalog?.running ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Ollama isn't running.</p>
           : inMemory.length === 0 ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">No models in memory. They load when you ask a question, or with Load.</p>
           : (
@@ -2769,19 +2901,28 @@ export default function App() {
     if (!isDesktop || !isMacOS) return undefined;
     let alive = true;
     let unlisten = null;
+    let settle = null;
     (async () => {
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const win = getCurrentWindow();
-        const check = async () => {
-          try { const f = await win.isFullscreen(); if (alive) setIsFullscreen(f); } catch { /* not available */ }
+        // Entering full screen: macOS animates the window first, so the buttons slide over once the
+        // window has settled (sliding during the system animation looks like a jump). Leaving: they
+        // slide back right away, making room for the traffic lights as they return.
+        const check = async (first) => {
+          let f;
+          try { f = await win.isFullscreen(); } catch { return; }
+          if (!alive) return;
+          clearTimeout(settle);
+          if (f && !first) settle = setTimeout(() => alive && setIsFullscreen(true), 250);
+          else setIsFullscreen(f);
         };
-        await check();
-        const stop = await win.onResized(check);
+        await check(true);
+        const stop = await win.onResized(() => check(false));
         if (alive) unlisten = stop; else stop();
       } catch { /* not running in the desktop app */ }
     })();
-    return () => { alive = false; if (unlisten) unlisten(); };
+    return () => { alive = false; clearTimeout(settle); if (unlisten) unlisten(); };
   }, []);
   const roomForLights = isDesktop && isMacOS && !isFullscreen;
   const [renamingDoc, setRenamingDoc] = useState(null);
@@ -3059,7 +3200,7 @@ export default function App() {
   const differs = (k, dflt) => !!settingsForm && !!settingsSaved && String(settingsForm[k] ?? dflt) !== String(settingsSaved[k] ?? dflt);
   const local = !!settingsForm && settingsForm.provider === 'ollama';
   const unsaved = [
-    local && differs('ollama_context', '16384') && 'LLM context window',
+    local && differs('ollama_context', '32768') && 'LLM context window',
     local && differs('ollama_vision_context', '8192') && 'Vision model context window',
     (differs('thinking', 'auto') || differs('think_budget', '4096')) && 'Thinking',
   ].filter(Boolean);
@@ -3067,8 +3208,12 @@ export default function App() {
   const canSaveSettings = unsaved.length > 0 || providerChanged || !!(settingsForm && settingsForm.nvidia_api_key);
   const canCloseSettings = unsaved.length === 0 && (!isDesktop || !!(aiReady && aiReady.ready));
   const closeSettings = () => { if (canCloseSettings) setShowSettings(false); };
+  // first use: the LLM and vision model aren't loaded yet, so Settings can't close
+  const needModels = isDesktop && local && unsaved.length === 0 && !!aiReady && !aiReady.ready
+    && (aiReady.missing || []).some(m => /LLM|vision/.test(m));
   const closeHint = unsaved.length
     ? `Save your changes first: ${unsaved.join(', ')}.`
+    : needModels ? 'Load a LLM and Vision model first'
     : (aiReady && !aiReady.ready ? `To close, first: ${aiReady.missing.join(', ')}.` : 'Checking whether the AI is ready…');
 
   const settingsPayload = (form = settingsForm) => {
@@ -3849,7 +3994,7 @@ export default function App() {
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
               {settingsForm.provider === 'nvidia'
                 ? 'With online AI, your document text, questions and images are sent to NVIDIA.'
-                : `Your documents, chats and settings are stored only on this computer${appStatus?.data_dir ? ` (${appStatus.data_dir})` : ''}.`}
+                : 'Your documents, chats and settings are stored only on this computer.'}
             </p>
 
             <div className="grid grid-cols-2 gap-3 mb-5">
@@ -3884,7 +4029,7 @@ export default function App() {
                 <OllamaSetup test={settingsTest} busy={settingsBusy} onCheck={() => testSettings()}
                              chosen={[...new Set([settingsForm.ollama_chat_model,
                                settingsForm.ollama_vision_model === 'same' ? (seesImages(settingsForm.ollama_chat_model) ? settingsForm.ollama_chat_model : 'qwen3-vl:4b-thinking') : settingsForm.ollama_vision_model,
-                               settingsForm.ollama_embed_model || 'nomic-embed-text'])].filter(m => m && m !== 'off')} />
+                               settingsForm.ollama_embed_model || 'embeddinggemma:300m'])].filter(m => m && m !== 'off')} />
                 <OllamaSettings form={settingsForm} setForm={setSettingsForm}
                                 onSaved={(data) => {
                                   setAppStatus(prev => ({ ...(prev || {}), provider: data.provider, nvidia_key_set: data.nvidia_key_set }));
@@ -3904,7 +4049,7 @@ export default function App() {
               <div className="flex gap-3">
                 <button onClick={closeSettings} disabled={!canCloseSettings} title={canCloseSettings ? undefined : closeHint}
                         className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none">
-                  Cancel
+                  {needModels ? 'Load a LLM and Vision model first' : 'Cancel'}
                 </button>
                 <button onClick={saveSettings}
                         title={canSaveSettings ? undefined : 'Nothing to save: model choices save themselves.'}
@@ -4028,7 +4173,7 @@ export default function App() {
             While the sidebar is open this area is as wide as the sidebar, so the chat tabs start above the chat. */}
         <div
           data-tauri-drag-region
-          className={`flex items-center gap-1 h-full shrink-0 transition-[width,padding] duration-300 ease-out ${roomForLights ? 'pl-[92px]' : 'pl-3'}`}
+          className={`flex items-center gap-1 h-full shrink-0 transition-[width,padding] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${roomForLights ? 'pl-[92px]' : 'pl-3'}`}
           style={{ width: sidebarOpen ? 320 : (roomForLights ? 172 : 92) }}
         >
           <button
@@ -4357,7 +4502,7 @@ export default function App() {
                       </div>
                     ) : msg.role === 'user' ? (
                       <div
-                        className="px-5 py-3 rounded-2xl rounded-tr-sm text-sm leading-relaxed bg-blue-600 text-white whitespace-pre-wrap"
+                        className="px-5 py-3 rounded-2xl rounded-tr-sm text-[14.5px] leading-relaxed bg-blue-600 text-white whitespace-pre-wrap"
                         dangerouslySetInnerHTML={{ __html: msg.content.replace(/\n/g, '<br/>') }}
                       />
                     ) : (
@@ -4454,7 +4599,7 @@ export default function App() {
                   placeholder="Ask a question about your documents or how to use DocuMind..."
                   disabled={isTyping}
                   rows={1}
-                  className="w-full pl-5 pr-14 py-4 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 disabled:opacity-50 transition-all resize-none overflow-y-auto max-h-[150px] hide-scrollbar"
+                  className="prompt-input w-full pl-5 pr-14 py-4 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-2xl text-[15px] focus:outline-none disabled:opacity-50 transition-[border-color,box-shadow] duration-150 resize-none overflow-y-auto max-h-[150px] hide-scrollbar"
                 />
                 <button 
                   onClick={() => handleSendMessage(input)}

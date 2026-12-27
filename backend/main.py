@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-from . import ai, appdata, archive, jobs, limits, models_list, ollama_setup, storage
+from . import ai, appdata, archive, embed_auto, jobs, limits, models_list, ollama_setup, privacy, storage
 from .tesseract import ocr_available
 
 DESKTOP_TOKEN = os.environ.get("DOCUMIND_TOKEN")  # set only by the desktop launcher
@@ -173,7 +173,10 @@ def get_settings():
 @app.put("/settings")
 def put_settings(body: SettingsIn):
     _desktop_only()
-    appdata.save_settings(body.model_dump(exclude_none=True))
+    changes = body.model_dump(exclude_none=True)
+    appdata.save_settings(changes)
+    if changes.get("ollama_embed_model") or changes.get("provider") == "ollama":
+        embed_auto.ensure()          # a new embedding model gets ready by itself
     return appdata.public_settings()
 
 @app.post("/settings/test")
@@ -199,12 +202,14 @@ async def ollama_setup_status():
     running = await run_in_threadpool(ollama_setup.version, url)
     path = ollama_setup.find_ollama()
     return {"installed": bool(path or running), "running": bool(running), "version": running,
-            "download": ollama_setup.download_status()}
+            "download": ollama_setup.download_status(), "embedding": embed_auto.status()}
 
 @app.post("/ollama/start")
 async def ollama_start():
     _desktop_only()
-    return await run_in_threadpool(ollama_setup.start, _ollama_url())
+    started = await run_in_threadpool(ollama_setup.start, _ollama_url())
+    embed_auto.ensure()
+    return started
 
 @app.post("/ollama/pull")
 async def ollama_pull(body: PullIn):
@@ -376,6 +381,7 @@ async def ollama_load_chosen():
     if not chosen:
         if ollama_setup.find_ollama():
             await run_in_threadpool(ollama_setup.start, _ollama_url())   # allow 3 models from the start
+        embed_auto.ensure()          # the embedding model downloads and loads by itself
         return {"loaded": [], "first_time": True}
     url = _ollama_url()
     # Three models stay loaded together: start Ollama, or restart it, so it allows that many.
@@ -412,6 +418,7 @@ async def ollama_load_chosen():
             short = short or e.detail()
         except (RuntimeError, httpx.HTTPError) as e:
             problems.append(f"{model}: {e}")
+    embed_auto.ensure()              # e.g. a new embedding model, or one deleted in Ollama
     return {"loaded": done, "problems": problems, "running": True, "not_enough_memory": short}
 
 
@@ -574,7 +581,7 @@ async def upload_dropped(body: DroppedIn):
             with open(path, "rb") as f:
                 data = f.read()
         except OSError as e:
-            failed.append({"filename": name, "error": f"It couldn't be read: {e.strerror or e}"})
+            failed.append({"filename": name, "error": f"It couldn't be read: {e.strerror or 'access denied'}"})
             continue
         queued.append(jobs.submit(session_id, name, data))
         already.add(name)
@@ -584,16 +591,22 @@ async def upload_dropped(body: DroppedIn):
             with open(path, "rb") as f:
                 blob = f.read()
             inner, skipped = await run_in_threadpool(archive.extract, blob, name)
-        except (OSError, archive.ArchiveError) as e:
-            failed.append({"filename": name, "error": str(e)})
+        except archive.ArchiveError as e:
+            failed.append({"filename": name, "error": privacy.hide_paths(str(e))})
+            continue
+        except OSError as e:     # its message would include the full path
+            failed.append({"filename": name, "error": f"It couldn't be read: {e.strerror or 'access denied'}"})
             continue
         add_group(name, inner, skipped)
     for path in folders:
-        label = os.path.basename(os.path.abspath(path).rstrip(os.sep)) + "/"
+        label = (os.path.basename(os.path.abspath(path).rstrip(os.sep)) or "Folder") + "/"
         try:
             inner, skipped = await run_in_threadpool(archive.walk_folder, path)
         except archive.ArchiveError as e:
-            failed.append({"filename": label, "error": str(e)})
+            failed.append({"filename": label, "error": privacy.hide_paths(str(e))})
+            continue
+        except OSError as e:
+            failed.append({"filename": label, "error": f"It couldn't be read: {e.strerror or 'access denied'}"})
             continue
         add_group(label, inner, skipped)
     return {"session_id": session_id, "jobs": queued, "failed": failed, "archives": archives}

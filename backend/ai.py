@@ -17,9 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import openai
-from openai import OpenAI
+from openai import DefaultHttpxClient, OpenAI
 
-from . import appdata, models_list, redact
+from . import appdata, models_list, privacy, redact
 from .appdata import load_settings
 
 NVIDIA_URL = os.environ.get("DOCUMIND_NVIDIA_URL", "https://integrate.api.nvidia.com/v1")  # override for tests
@@ -157,7 +157,11 @@ def _client(base_url: str, api_key: str) -> OpenAI:
     key = (base_url, api_key)
     with _clients_lock:
         if key not in _clients:
-            _clients[key] = OpenAI(base_url=base_url, api_key=api_key or "none", max_retries=0, timeout=120)
+            extra = {}
+            if not re.match(r"https?://(localhost|127\.0\.0\.1|\[::1\])[:/]", base_url):
+                # an online AI: this computer's file paths never leave it
+                extra["http_client"] = DefaultHttpxClient(event_hooks={"request": [privacy.clean_request]})
+            _clients[key] = OpenAI(base_url=base_url, api_key=api_key or "none", max_retries=0, timeout=120, **extra)
         return _clients[key]
 
 

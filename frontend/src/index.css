@@ -62,6 +62,12 @@ textarea:focus {
   box-shadow: none !important;
 }
 
+/* The question box: a blue border while you type */
+textarea.prompt-input:focus {
+  border-color: #3b82f6 !important;               /* blue-500 */
+  box-shadow: 0 0 0 1px #3b82f6 !important;      /* a 2px blue edge, without moving the text */
+}
+
 html.dark,
 html.dark body {
   background-color: #030712; /* matches bg-gray-950, the app's dark background */

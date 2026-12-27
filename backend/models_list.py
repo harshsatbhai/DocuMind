@@ -93,7 +93,26 @@ def added_models() -> list:
         items = json.loads(_path().read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         return []
-    return [i for i in items if isinstance(i, dict) and i.get("id") and i.get("category") in CATEGORIES]
+    seen, out = set(), []
+    for i in items:
+        if not (isinstance(i, dict) and i.get("id") and i.get("category") in CATEGORIES):
+            continue
+        key = (_plain(i["id"]), i["category"])
+        if _plain(i["id"]) in RETIRED or key in seen:
+            continue
+        seen.add(key)
+        out.append(i)
+    return out
+
+
+# DocuMind's old default models (no thinking). They're no longer offered, also not as "added" models
+# left over from older versions.
+RETIRED = {"llama3.2:3b", "qwen3-vl:4b"}
+
+
+def _plain(model_id: str) -> str:
+    m = str(model_id).strip().lower()
+    return m[:-len(":latest")] if m.endswith(":latest") else m
 
 
 def _save(items):

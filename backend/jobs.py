@@ -11,7 +11,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import ai, storage
-from . import redact
+from . import privacy, redact
 
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
@@ -98,7 +98,7 @@ def _run(job_id, session_id, filename, data):
                      "size_bytes": len(data), "created_at": time.time(),
                      "secrets_hidden": hidden if reused is None else 0})
     except Exception as e:
-        message = str(e)
+        message = privacy.hide_paths(str(e))     # e.g. a temporary file's path
         if filename.lower().endswith(IMAGE_EXTS) and "Could not extract any text" in message:
             message = "No readable text found."
         print(f"Failed to process {filename}: {e}")

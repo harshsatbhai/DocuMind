@@ -86,8 +86,8 @@ DEFAULT_SETTINGS = {
     # 8 GB computers: Qwen 3.5 4B reads the images itself ("same"), so one model fits.
     "ollama_embed_model": "embeddinggemma:300m",   # more accurate search than Nomic, still small (0.6 GB)
     "ollama_chat_model": "qwen3.5:4b",
-    "ollama_context": "16384",
-    "ollama_vision_model": "same" if LOW_MEMORY else "qwen3-vl:4b-thinking",   # "same" = the LLM reads images; "off" = none
+    "ollama_context": "32768",                # 32K recommended
+    "ollama_vision_model": "same",            # Qwen 3.5 4B reads the images itself; "off" = no image analysis
     # Thinking (models that can reason before answering): "auto" = only for questions that need it
     # (analyze, compare, calculate, check...), never while indexing; "on" = every question; "off" = never.
     "thinking": "auto",
@@ -114,7 +114,14 @@ def load_settings() -> dict:
         settings["ollama_vision_context"] = DEFAULT_SETTINGS["ollama_vision_context"]
     if str(settings.get("ollama_context")) not in CONTEXT_CHOICES:
         settings["ollama_context"] = DEFAULT_SETTINGS["ollama_context"]   # e.g. 8K, which is no longer offered
+    # DocuMind's old defaults (Llama 3.2 3B, Qwen3-VL 4B) are no longer offered: the new ones apply
+    for key, old in RETIRED_CHOICES.items():
+        if str(settings.get(key, "")).lower().replace(":latest", "") in old:
+            settings[key] = DEFAULT_SETTINGS[key]
     return settings
+
+
+RETIRED_CHOICES = {"ollama_chat_model": {"llama3.2:3b"}, "ollama_vision_model": {"qwen3-vl:4b"}}
 
 
 def save_settings(changes: dict) -> dict:
