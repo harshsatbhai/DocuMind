@@ -118,6 +118,8 @@ def should_think(question: str, settings=None) -> bool:
     """Whether the answer to this question should be reasoned out first (DocuMind's Thinking setting).
     Only models that can think are asked to; indexing never thinks."""
     s = settings or appdata.load_settings()
+    if s.get("provider") == "nvidia":
+        return False          # online AI decides for itself (Thinking is an offline setting)
     mode = thinking_mode(s)
     if mode == "off":
         return False
@@ -126,6 +128,7 @@ def should_think(question: str, settings=None) -> bool:
         return False
     return mode == "on" or bool(_NEEDS_THINKING.search(question or ""))
 NVIDIA_REASONING_ROOM = 4096   # extra tokens for models that reason before answering
+NVIDIA_ANSWER_REASONING = 16384   # online answers: Nemotron reasons as it sees fit, within this room
 
 
 def _nvidia_models(cfg, fresh=False):
@@ -466,23 +469,18 @@ def chat_stream(system_prompt: str, user_prompt: str, settings=None, think: bool
     if hider:
         system_prompt, user_prompt = hider.redact(system_prompt), hider.redact(user_prompt)
 
-    # Nemotron reasons by default; DocuMind asks for it only when the question needs it.
-    extra = {"chat_template_kwargs": {"enable_thinking": bool(think)}}
+    # Online AI works on its own: Nemotron decides whether to reason (NVIDIA's default), with room
+    # for its reasoning and the answer. There is no Thinking setting for online AI.
+    room = {"max": 2048 + NVIDIA_ANSWER_REASONING}
 
-    room = {"max": 2048 + NVIDIA_REASONING_ROOM + (think_room(settings) if think else 0)}
-
-    def create(extra_body):
+    def create():
         return cfg["client"].chat.completions.create(
             model=cfg["chat_model"],
             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-            temperature=0.1, max_tokens=room["max"], stream=True,
-            **({"extra_body": extra_body} if extra_body else {}))
+            temperature=0.1, max_tokens=room["max"], stream=True)
 
     def one_pass(seen):
-        try:
-            stream = _with_retry(lambda: create(extra), "Answering", cfg)
-        except openai.BadRequestError:
-            stream = _with_retry(lambda: create(None), "Answering", cfg)   # the option isn't supported
+        stream = _with_retry(create, "Answering", cfg)
         for chunk in stream:
             if not (chunk.choices and chunk.choices[0].delta):
                 continue
@@ -499,7 +497,7 @@ def chat_stream(system_prompt: str, user_prompt: str, settings=None, think: bool
     def pieces():
         seen = {"answer": False, "thought": False}
         yield from one_pass(seen)
-        if think and seen["thought"] and not seen["answer"]:      # the reasoning used up all the room
+        if seen["thought"] and not seen["answer"]:      # the reasoning used up all the room
             room["max"] *= 2
             yield from one_pass(seen)
     return pieces(), hider

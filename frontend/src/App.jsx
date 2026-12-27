@@ -723,11 +723,6 @@ function NvidiaSettings({ form, setForm, test, busy, onTest }) {
         )}
       </div>
 
-      <ThinkingPicker value={form.thinking} recommended="auto" window={0} depth={form.think_budget}
-        onDepth={v => setForm(f => ({ ...f, think_budget: v }))}
-        onChange={v => setForm(f => ({ ...f, thinking: v }))}
-        field="mt-2 w-full px-4 py-3 rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100 text-sm focus:outline-none focus:border-blue-500" />
-
       <details className="text-xs text-gray-500 dark:text-gray-400">
         <summary className="cursor-pointer">Online models DocuMind uses</summary>
         <ul className="mt-1 space-y-0.5 pl-1">
@@ -3409,7 +3404,7 @@ export default function App() {
   const unsaved = [
     local && differs('ollama_context', '32768') && 'LLM context window',
     local && differs('ollama_vision_context', '8192') && 'Vision model context window',
-    (differs('thinking', 'auto') || differs('think_budget', '4096')) && 'Thinking',
+    local && (differs('thinking', 'auto') || differs('think_budget', '4096')) && 'Thinking',   // offline only
   ].filter(Boolean);
   const providerChanged = !!settingsForm && !!settingsSaved && settingsForm.provider !== settingsSaved.provider;
   const canSaveSettings = unsaved.length > 0 || providerChanged || !!(settingsForm && settingsForm.nvidia_api_key);
