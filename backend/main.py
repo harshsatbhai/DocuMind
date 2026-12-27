@@ -85,6 +85,14 @@ def clean_llm_response(text: str) -> str:
     text = re.sub(r"<code>.*?</code>", lambda m: keep(m.group(0)), text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"`([^`\n]+)`", lambda m: keep("<code>" + html.escape(m.group(1)) + "</code>"), text)
 
+    # Tables: markdown tables (| a | b |) and the model's own HTML tables become plain, tidy
+    # <table> HTML on one line, so they show as real tables. A chart line ([chart: bar | Title])
+    # stays on a line of its own; the app draws it from the table just above it.
+    text = _CHART_LINE.sub(lambda m: "\n" + keep(f"[chart: {'line' if m.group(1).lower() == 'line' else 'bar'} | "
+                                                  f"{html.escape((m.group(2) or '').replace('**', '').strip())}]") + "\n", text)
+    text = re.sub(r"<table\b.*?</table>", lambda m: keep(_tidy_html_table(m.group(0))), text, flags=re.S | re.I)
+    text = _markdown_tables(text, keep)
+
     # Markdown headings become DocuMind's headings, so every model's answers look the same:
     # "# Title" / "## Title" -> <h3>, "### Section" and deeper -> <h4>, a line that is only bold -> <h4>.
     text = re.sub(r"^[ \t]*#{1,2}[ \t]+(.+?)[ \t#]*$", lambda m: f"<h3>{m.group(1).replace('**', '').strip()}</h3>", text, flags=re.MULTILINE)
@@ -94,12 +102,78 @@ def clean_llm_response(text: str) -> str:
     text = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])", r"\1", text)   # *emphasis*
     text = re.sub(r"^[ \t]*[-*•–—][ \t]+", "", text, flags=re.MULTILINE)            # bullet markers
     text = re.sub(r"^#+\s*", "", text, flags=re.MULTILINE)                          # headings
-    text = re.sub(r"[ \t]+[–—][ \t]+", ", ", text)                                  # spaced dashes
+    text = re.sub(r"^(?!<h[34]>).*$", lambda m: re.sub(r"[ \t]+[–—][ \t]+", ", ", m.group(0)), text, flags=re.M)  # spaced dashes (not in headings)
+    text = re.sub(r"^Note:", "<b>Note:</b>", text, flags=re.M)
     text = re.sub(r" +", " ", text)
-    text = re.sub(r"(\d+\.)\s*\n+", r"\1 ", text)
+    text = re.sub(r"^([ \t]*\d{1,2}\.)[ \t]*\n+", r"\1 ", text, flags=re.MULTILINE)   # "1." alone on its line
 
-    text = re.sub(r"\x00(\d+)\x00", lambda m: protected[int(m.group(1))], text)
+    for _ in range(3):           # tables keep code and other kept pieces inside them
+        text = re.sub(r"\x00(\d+)\x00", lambda m: protected[int(m.group(1))], text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+_CHART_LINE = re.compile(r"\[\s*chart\s*:\s*(bar|column|line)\s*(?:[|:,-]\s*([^\]\n]*))?\]", re.I)
+_MD_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
+def _md_cells(line: str) -> list:
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|"):
+        line = line[:-1]
+    cells = re.split(r"(?<!\\)\|", line)
+    return [re.sub(r"\*\*|__", "", c).replace("\\|", "|").strip() for c in cells]
+
+
+def _markdown_tables(text: str, keep) -> str:
+    lines = text.split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        line = lines[i]
+        if (line.count("|") >= 2 or (line.count("|") and lines[i + 1].count("|") if i + 1 < len(lines) else False)) \
+                and i + 1 < len(lines) and _MD_SEPARATOR.match(lines[i + 1]) and lines[i + 1].count("-") >= 3:
+            header = _md_cells(line)
+            j = i + 2
+            body = []
+            while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                cells = _md_cells(lines[j])
+                cells = (cells + [""] * len(header))[:len(header)]
+                body.append(cells)
+                j += 1
+            table = ("<table><thead><tr>" + "".join(f"<th>{c}</th>" for c in header) + "</tr></thead><tbody>"
+                     + "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in body)
+                     + "</tbody></table>")
+            if out and out[-1].strip():
+                out.append("")
+            out.append(keep(table))
+            out.append("")
+            i = j
+            continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
+def _tidy_html_table(table: str) -> str:
+    table = re.sub(r"<(/?)(table|thead|tbody|tfoot|tr|th|td)\b[^>]*>", r"<\1\2>", table, flags=re.I)
+    table = re.sub(r"<(?!/?(table|thead|tbody|tfoot|tr|th|td|code|b|strong|em|i|br)\b)[^>]*>", "", table, flags=re.I)
+    table = table.replace("**", "")
+    table = re.sub(r"\s+", " ", table)
+    table = re.sub(r">\s+<", "><", table)
+    return "\n" + table.strip() + "\n"
+
+
+_WANTS_CHART = re.compile(r"\b(chart|graph|plot|visuali[sz]e|visual|diagram|draw)\b", re.I)
+
+
+def _add_chart(answer: str, question: str) -> str:
+    """Asked for a chart, but the model only wrote the table: draw the first table."""
+    if not question or not _WANTS_CHART.search(question) or "[chart:" in answer or "</table>" not in answer:
+        return answer
+    at = answer.index("</table>") + len("</table>")
+    return answer[:at] + "\n[chart: bar | ]\n" + answer[at:]
 
 @app.on_event("shutdown")
 def shutdown():
@@ -705,10 +779,12 @@ RULES FOR YOUR ANSWERS:
 4. Exception for photos (excerpts marked "image description", or images attached to the message): you may say what the product or object is and explain what it is typically used for, from general knowledge. Say clearly that the uses are general knowledge, for example "Drills like this are typically used for...". Never guess a brand, model number, price or specifications that are not visible in the photo.
 5. Each context excerpt starts with a line like [Source: file | location]. The location can be a page, slide, sheet and rows, section, or line numbers with function and class names for code. When it helps, say where the answer comes from (for example "in billing.py, lines 40 to 72" or "on page 3"). Do not copy the bracketed line itself.
 6. For code questions, explain what the code does, name the exact functions, classes, variables and files involved, and quote the relevant code when useful.
+7. Spreadsheets and tables: excerpts marked "computed by DocuMind" hold totals, counts, averages, totals per category, category-by-period tables with changes, and the largest rows, calculated exactly from every row of the sheet. Use those figures exactly as written; never add up or recalculate rows yourself when a computed figure exists, and never invent a number. Don't mention "computed by DocuMind" in your answer.
+8. Analyse properly: compare the figures, point out the biggest items, the largest changes (with amount and percent), anything unpaid, overdue, missing or unusual, and what the data does not cover. Say which sheet or section a figure comes from when it helps.
 
 RULES FOR YOUR RESPONSE FORMATTING:
 1. Use numbers (1., 2., 3.) for lists.
-2. DO NOT use markdown formatting (** bold, * or - bullets, # headings). Hyphens and underscores that are part of content are fine and must be kept exactly: names like calculate_discount, codes like W-220, dates, phone numbers and negative numbers.
+2. DO NOT use markdown formatting (** bold, * or - bullets, # headings), except tables (rule 8). Hyphens and underscores that are part of content are fine and must be kept exactly: names like calculate_discount, codes like W-220, dates, phone numbers and negative numbers.
 3. Use increased font size for Headings by wrapping them in <h3></h3> HTML tags.
 4. Use slightly smaller font size for Subheadings by wrapping them in <h4></h4> HTML tags.
 5. Split long answers into paragraphs using a single empty line (two newline characters: \\n\\n). Do not use multiple empty lines.
@@ -716,6 +792,24 @@ RULES FOR YOUR RESPONSE FORMATTING:
    Put every numbered point on a line of its own (a newline before "2.", "3." and so on). Never run several points together in one paragraph.
    For answers with several parts, start with one <h3> heading, then give each part an <h4> subheading followed by its numbered points.
 7. Show code inside <pre><code></code></pre> for blocks and <code></code> for short names, never with ``` fences. Inside them write < as &lt;, > as &gt; and & as &amp;, and copy the code exactly.
+8. Use a table whenever you compare numbers across several items or periods, or list records with several fields: a markdown table with a header row, a |---|---| line, then one row per item. Keep every number exactly as in the documents, with its unit ($, %), and put a Total row last when it helps. Don't use a table for a single number or for prose.
+9. Charts: to show a table as a chart, write [chart: bar | Chart title] on its own line right after that table ([chart: line | Chart title] for values over time). The chart uses the table's first column as labels and its amount columns as bars. Add a chart when the user asks for one, or when amounts across categories or periods are compared. At most 2 charts per answer.
+10. Structure for analysis, summary, review and "key points" requests, for any document: an <h3> title; one or two sentences on what the document or data is; then <h4> sections, each with a table or numbered points; end with <h4>Key findings</h4> (or <h4>Summary</h4> / <h4>Conclusion</h4>) as 3 to 6 numbered points that state the most important facts with their numbers. Add one short "Note:" line at the end only for an important caveat (for example, the data covers only selected vendors). Short factual questions get a short, direct answer without this structure.
+
+EXAMPLE (structure only; the names and numbers come from the documents):
+<h3>Invoice expenditure summary</h3>
+The workbook lists 22 vendor invoices from Q2 and Q3 FY2026.
+
+<h4>Spend by category</h4>
+| Category | Q2 | Q3 | Change |
+|---|---|---|---|
+| Cloud Hosting | $142,380.00 | $186,915.00 | +31.3% |
+| Total | $181,420.75 | $282,890.50 | +55.9% |
+[chart: bar | Spend by category]
+
+<h4>Key findings</h4>
+1. Cloud Hosting is the largest category at $186,915.00 in Q3, up 31.3%.
+2. Spending rose 55.9% from Q2 to Q3.
 
 """
 
@@ -908,6 +1002,9 @@ def _whole_document_parts(session_id, question: str, doc_ids, think: bool, reser
     texts = {d["doc_id"]: storage.chunk_texts(d["doc_id"]) for d in docs}
     if sum(len(c) for t in texts.values() for c in t) <= _context_budget(think, reserve):
         return []                                   # fits: the whole text goes in as it is
+    # Spreadsheets aren't read part by part: their computed figures already cover every row
+    # (see _context_for), and notes on batches of rows would lose the exact numbers.
+    docs = [d for d in docs if not _is_sheet(d["filename"])]
     size, parts = _part_chars(), []
     for d in docs:
         buf, used = [], 0
@@ -998,9 +1095,11 @@ def _photo_prompt(photos, user_prompt: str) -> str:
             "Say which file each part of your answer comes from.\n" + PHOTO_ANSWER_GUIDE + "\n\n" + user_prompt)
 
 
-def _finish(raw: str, hider) -> str:
+def _finish(raw: str, hider, question: str = None) -> str:
     """The answer as shown: cleaned up, with hidden secrets restored (masked or real, per Settings)."""
     final = clean_llm_response(raw)
+    if question:
+        final = _add_chart(final, question)
     if hider and hider.count:
         final = hider.restore(final, appdata.load_settings()["secrets_in_answers"], html_escape=True)
     return final
@@ -1017,6 +1116,11 @@ def _partial(raw: str, hider) -> str:
     text = ai._THINK.sub("", raw)
     text = _OPEN_THINK.sub("", text)
     text = _HALF_TAG.sub("", text)
+    # a table still being written shows once it's complete (half a table would jump around)
+    if text.lower().rfind("<table") > text.lower().rfind("</table>"):
+        text = text[:text.lower().rfind("<table")]
+    text = re.sub(r"(\n[ \t]*\|[^\n]*)+\s*$", "\n", text)
+    text = re.sub(r"\[\s*c[^\]\n]*$", "", text, flags=re.I)
     if hider and hider.count:
         text = _HALF_PLACEHOLDER.sub("", text)
     return _finish(text, hider) if text.strip() else ""
@@ -1078,7 +1182,7 @@ async def query_stream(
                 if think:
                     yield line({"type": "thinking"})
                 raw = ai.answer_with_images(system_prompt, _photo_prompt(photos, user_prompt), photos, think=think)
-                final = _finish(raw, getattr(raw, "redactor", None))
+                final = _finish(raw, getattr(raw, "redactor", None), question)
             else:
                 pieces, hider = ai.chat_stream(system_prompt, nonlocal_prompt, think=think)
                 raw, sent, last = "", "", 0.0
@@ -1102,7 +1206,7 @@ async def query_stream(
                 raw = ai._THINK.sub("", raw).strip()
                 if not raw:
                     raise ai.AIError("The AI returned an empty answer. Try asking again.")
-                final = _finish(raw, hider)
+                final = _finish(raw, hider, question)
         except ai.AIError as e:
             yield line({"type": "error", "detail": str(e)})
             return
@@ -1164,7 +1268,7 @@ async def query(
             raw_answer = await run_in_threadpool(ai.answer_with_images, system_prompt, photo_prompt, photos, None, think and bool(context))
         else:
             raw_answer = await run_in_threadpool(ai.chat, system_prompt, user_prompt, None, think and bool(context))
-        final_answer = clean_llm_response(raw_answer)
+        final_answer = _add_chart(clean_llm_response(raw_answer), question)
         hider = getattr(raw_answer, "redactor", None)
         if hider and hider.count:
             # Online AI answered with placeholders; show masked (default) or real values.
@@ -1241,6 +1345,14 @@ _BROAD = re.compile(r"summar|overview|analy[sz]|review|explain|describe|key\s+po
                     r"|(this|the)\s+(document|file|pdf|report|paper)\b", re.I)
 
 
+_COMPUTED = "computed by DocuMind"
+_SHEET_EXT = (".xlsx", ".csv", ".tsv")
+
+
+def _is_sheet(filename: str) -> bool:
+    return (filename or "").lower().endswith(_SHEET_EXT)
+
+
 def _context_budget(think: bool = False, reserve: int = 0) -> int:
     """How much document text (characters) fits beside the instructions, the answer and, when the
     model thinks first, its reasoning (they all share the context window)."""
@@ -1273,11 +1385,19 @@ def _context_for(session_id, question: str, doc_ids, results, think: bool = Fals
         used += len(text) + 2
         return True
 
+    # Spreadsheets: the figures DocuMind computed from every row come first, so totals,
+    # comparisons and per-category tables are exact even when the rows don't all fit.
+    for d in newest_first:
+        for c in whole[d]:
+            if _COMPUTED in c.split("\n", 1)[0]:
+                add(c)
     if _BROAD.search(question or ""):
         share = budget // 3 // max(1, len(newest_first))
         for d in newest_first:
             taken = 0
             for c in whole[d]:
+                if c in picked:
+                    continue
                 if taken + len(c) > share or not add(c):
                     break
                 taken += len(c)

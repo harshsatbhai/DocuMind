@@ -62,6 +62,11 @@ def get(session_id: str, job_ids=None) -> list[dict]:
     return jobs
 
 
+# Spreadsheets now come with exact, computed figures: files indexed before that are read again.
+SHEET_EXTS = (".xlsx", ".csv", ".tsv")
+SHEETS_VERSION = ":sheets2"
+
+
 def _run(job_id, session_id, filename, data):
     # The document reader loads large libraries (pandas, docx, pptx...); it is imported on first use
     # (or by warm_up() shortly after start) so the engine is ready sooner.
@@ -69,6 +74,8 @@ def _run(job_id, session_id, filename, data):
     doc_id = str(uuid.uuid4())
     try:
         sha = hashlib.sha256(data).hexdigest()
+        if filename.lower().endswith(SHEET_EXTS):
+            sha += SHEETS_VERSION        # spreadsheets read by an older version are read again
         model = ai.embed_model_id()
         reused = storage.copy_cached_document(sha, model, session_id, doc_id, filename, size_bytes=len(data))
         if reused is not None:

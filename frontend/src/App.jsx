@@ -1684,16 +1684,95 @@ const pointHtml = (line) => {
   return m ? `<div class="answer-point"><span class="answer-num">${m[1]}</span><span class="answer-point-text">${m[2]}</span></div>` : line;
 };
 
-// Answer HTML in display lines: code blocks stay whole, blank lines become one gap, headings and
-// numbered points each get a line of their own.
+// Tables in answers: number columns line up on the right, the Total row stands out.
+const CELL_NUMBER = /^[-−+]?\(?[$€£₹¥]?\s?-?[\d,]*\.?\d+\s?(%|pts|[kKmMbB])?\)?$/;
+const CELL_EMPTY = /^(—|–|-|n\/a|na)?$/i;
+function tableHtml(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const table = tpl.content.querySelector('table');
+  if (!table) return html;
+  const rows = [...table.querySelectorAll('tr')];
+  const body = rows.filter(tr => tr.querySelector('td'));
+  const width = Math.max(0, ...rows.map(tr => tr.children.length));
+  for (let c = 1; c < width; c += 1) {
+    const cells = body.map(tr => tr.children[c]).filter(Boolean).map(td => td.textContent.trim());
+    const filled = cells.filter(t => !CELL_EMPTY.test(t));
+    if (filled.length && filled.filter(t => CELL_NUMBER.test(t)).length >= filled.length * 0.6) {
+      rows.forEach(tr => tr.children[c] && tr.children[c].classList.add('num'));
+    }
+  }
+  body.forEach(tr => { if (/^\s*(grand\s+)?(sub)?totals?\b/i.test(tr.children[0]?.textContent || '')) tr.classList.add('total'); });
+  return tpl.innerHTML;
+}
+
+// The numbers behind a chart line: the table just above it (labels from its first column, one
+// series per amount column; change, growth and percent columns are left out).
+const parseAmount = (text) => {
+  const t = String(text || '').trim();
+  if (CELL_EMPTY.test(t) || !CELL_NUMBER.test(t)) return null;
+  const neg = /^[-−]|^\(.*\)$/.test(t);
+  let v = parseFloat(t.replace(/[^\d.]/g, ''));
+  if (Number.isNaN(v)) return null;
+  const unit = ((t.match(/[kKmMbB]\)?$/) || [''])[0][0] || '').toLowerCase();
+  if (unit === 'k') v *= 1e3; else if (unit === 'm') v *= 1e6; else if (unit === 'b') v *= 1e9;
+  return neg ? -v : v;
+};
+function chartData(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const table = tpl.content.querySelector('table');
+  if (!table) return null;
+  const rows = [...table.querySelectorAll('tr')].map(tr => [...tr.children].map(td => td.textContent.trim()));
+  if (rows.length < 2) return null;
+  const [head, ...body0] = rows;
+  const body = body0.filter(r => r.length && !/^\s*(grand\s+)?(sub)?totals?\b/i.test(r[0])).slice(0, 24);
+  if (!body.length) return null;
+  let cols = [];
+  for (let c = 1; c < head.length; c += 1) {
+    if (/change|growth|diff|variance|%|percent|share|margin|rate|yoy|qoq|trend/i.test(head[c])) continue;
+    const vals = body.map(r => r[c]);
+    const nums = vals.map(parseAmount);
+    const filled = vals.filter(v => !CELL_EMPTY.test(v || ''));
+    if (!filled.length || nums.filter(v => v !== null).length < filled.length * 0.6) continue;
+    if (filled.filter(v => /%$/.test(v)).length > filled.length / 2) continue;
+    cols.push({ c, name: head[c], money: filled.some(v => /[$€£₹¥]/.test(v)), symbol: (filled.join(' ').match(/[$€£₹¥]/) || [''])[0] });
+  }
+  if (cols.some(k => k.money)) cols = cols.filter(k => k.money);     // amounts, not counts beside them
+  cols = cols.slice(0, 4);
+  if (!cols.length) return null;
+  return {
+    labels: body.map(r => r[0]),
+    labelName: head[0],
+    symbol: cols.find(k => k.symbol)?.symbol || '',
+    series: cols.map(k => ({ name: k.name, values: body.map(r => parseAmount(r[k.c]) ?? 0), shown: body.map(r => r[k.c] || '—') })),
+  };
+}
+
+// Answer HTML in display lines: code blocks and tables stay whole, blank lines become one gap,
+// headings and numbered points each get a line of their own, a chart line becomes a chart.
+const CHART_LINE = /^\s*\[chart:\s*(bar|line)\s*\|?\s*([^\]]*)\]\s*$/i;
 function answerLines(html) {
   const out = [];
-  String(html || '').split(/(<pre[\s\S]*?<\/pre>)/i).forEach((part) => {
+  let lastTable = null;
+  String(html || '').split(/(<pre[\s\S]*?<\/pre>|<table[\s\S]*?<\/table>)/i).forEach((part) => {
     if (/^<pre/i.test(part)) { out.push({ html: part }); return; }
+    if (/^<table/i.test(part)) {
+      lastTable = part;
+      out.push({ html: `<div class="answer-table">${tableHtml(part)}</div>` });
+      return;
+    }
     part = part.replace(/\s*(<h[34][^>]*>)/gi, '\n$1').replace(/(<\/h[34]>)\s*/gi, '$1\n');
     part.split('\n').forEach((line) => {
       if (line.trim() === '') {
         if (out.length && !out[out.length - 1].gap) out.push({ gap: true });
+      } else if (CHART_LINE.test(line)) {
+        const m = CHART_LINE.exec(line);
+        const data = lastTable && chartData(lastTable);
+        if (data) {
+          if (out.length && out[out.length - 1].gap) out.pop();
+          out.push({ chart: { type: m[1].toLowerCase(), title: m[2].trim(), data } });
+        }
       } else if (/^\s*<h[34]/i.test(line)) {
         if (out.length && out[out.length - 1].gap) out.pop();    // the heading's own spacing is enough
         out.push({ html: line.trim() });
@@ -1755,7 +1834,7 @@ function liveWords(lines, births) {
   let i = 0;
   let queued = Math.max(now, births.lastBirth || 0);
   return lines.map((l) => {
-    if (l.gap) return l;
+    if (l.gap || l.chart) return l;
     const tpl = document.createElement('template');
     tpl.innerHTML = l.html;
     const walk = (node) => {
@@ -1796,6 +1875,102 @@ function liveWords(lines, births) {
 
 // An answer as plain text. While it streams (live), new words fade in as they arrive; an answer that
 // arrives in one go (animate) appears word by word. follow() keeps the newest words in view.
+// A bar or line chart of a table in an answer, drawn here (no chart library).
+const CHART_COLORS = ['#4C7BE0', '#4FA36B', '#E0A24C', '#9A7BE0'];
+const niceStep = (range) => {
+  const raw = range / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw || 1));
+  return [1, 2, 2.5, 5, 10].map(m => m * mag).find(st => st >= raw) || mag * 10;
+};
+function AnswerChart({ type, title, data }) {
+  const [hover, setHover] = useState(null);
+  const W = 760, L = 70, R = 14, T = 14;
+  const all = data.series.flatMap(sr => sr.values);
+  const lo = Math.min(0, ...all), hi = Math.max(0, ...all);
+  const step = niceStep((hi - lo) || 1);
+  const yMin = Math.floor(lo / step) * step;
+  const yMax = Math.max(yMin + step, Math.ceil(hi / step) * step);
+  const ticks = [];
+  for (let v = yMin; v <= yMax + step / 2; v += step) ticks.push(v);
+  const y = (v) => T + (H - T - B) * (1 - (v - yMin) / (yMax - yMin));
+  const n = data.labels.length;
+  const groupW = (W - L - R) / n;
+  const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+  const tick = (v) => (v < 0 ? '-' : '') + data.symbol + compact.format(Math.abs(v));
+  const maxChars = Math.max(4, Math.floor(groupW / 7.5));
+  const rotate = n > 6 && data.labels.some(lb => lb.length > maxChars);
+  const B = rotate ? 64 : 30, H = 290 + B;
+  const limit = rotate ? 18 : maxChars;
+  const short = (str) => (str.length > limit ? str.slice(0, limit - 1) + '…' : str);
+  const k = data.series.length;
+  const barW = Math.min(46, (groupW * 0.72) / k);
+  const name = title || `${data.series.map(sr => sr.name).join(' and ')} by ${data.labelName}`;
+  return (
+    <figure className="answer-chart my-4" aria-label={name}>
+      <figcaption className="text-[17px] font-semibold text-gray-900 dark:text-gray-100 mb-2">{name}</figcaption>
+      <div className="relative">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto text-gray-500 dark:text-gray-400" role="img"
+             onMouseLeave={() => setHover(null)}>
+          {ticks.map(v => (
+            <g key={v}>
+              <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} stroke="currentColor" strokeOpacity={v === 0 ? 0.35 : 0.15} strokeDasharray={v === 0 ? '' : '3 4'} />
+              <text x={L - 10} y={y(v) + 4} textAnchor="end" fontSize="12" fill="currentColor">{tick(v)}</text>
+            </g>
+          ))}
+          {data.labels.map((label, i) => {
+            const gx = L + groupW * i;
+            return (
+              <g key={label + i} onMouseEnter={() => setHover(i)}>
+                <rect x={gx} y={T} width={groupW} height={H - T - B} fill="currentColor" fillOpacity={hover === i ? 0.07 : 0} />
+                {type === 'bar' && data.series.map((sr, j) => {
+                  const v = sr.values[i];
+                  const top = y(Math.max(0, v)), bottom = y(Math.min(0, v));
+                  return <rect key={j} className="chart-bar" x={gx + (groupW - barW * k) / 2 + j * barW + 1} y={top}
+                               width={Math.max(1, barW - 2)} height={Math.max(v === 0 ? 0 : 1.5, bottom - top)} rx="3"
+                               fill={CHART_COLORS[j % 4]} style={{ animationDelay: `${i * 40}ms` }} />;
+                })}
+                <text x={gx + groupW / 2} y={H - B + 18} fontSize="12" fill="currentColor"
+                      textAnchor={rotate ? 'end' : 'middle'} transform={rotate ? `rotate(-30 ${gx + groupW / 2} ${H - B + 18})` : undefined}>
+                  <title>{label}</title>{short(label)}
+                </text>
+              </g>
+            );
+          })}
+          {type === 'line' && data.series.map((sr, j) => (
+            <g key={j} pointerEvents="none">
+              <polyline fill="none" stroke={CHART_COLORS[j % 4]} strokeWidth="2.5" strokeLinejoin="round"
+                        points={sr.values.map((v, i) => `${L + groupW * (i + 0.5)},${y(v)}`).join(' ')} />
+              {sr.values.map((v, i) => <circle key={i} cx={L + groupW * (i + 0.5)} cy={y(v)} r={hover === i ? 5 : 3.5} fill={CHART_COLORS[j % 4]} />)}
+            </g>
+          ))}
+        </svg>
+        {hover !== null && (
+          <div className="absolute top-2 pointer-events-none rounded-lg bg-white/95 dark:bg-gray-800/95 border border-gray-200 dark:border-gray-700 shadow-lg px-3 py-2 text-xs text-gray-800 dark:text-gray-100 whitespace-nowrap"
+               style={{ left: `${((L + groupW * (hover + 0.5)) / W) * 100}%`, transform: `translateX(${hover >= n / 2 ? '-105%' : '5%'})` }}>
+            <div className="font-semibold mb-1">{data.labels[hover]}</div>
+            {data.series.map((sr, j) => (
+              <div key={j} className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full" style={{ background: CHART_COLORS[j % 4] }} />
+                <span className="text-gray-500 dark:text-gray-400">{sr.name}</span>
+                <span className="ml-auto pl-3 font-medium tabular-nums">{sr.shown[hover]}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {k > 1 && (
+        <div className="mt-1 flex flex-wrap justify-center gap-x-5 gap-y-1 text-xs text-gray-600 dark:text-gray-300">
+          {data.series.map((sr, j) => (
+            <span key={j} className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full" style={{ background: CHART_COLORS[j % 4] }} />{sr.name}
+            </span>
+          ))}
+        </div>
+      )}
+    </figure>
+  );
+}
+
 function AnswerText({ html, animate, live, follow }) {
   const lines = useMemo(() => answerLines(html), [html]);
   const ref = useRef(null);
@@ -1806,7 +1981,7 @@ function AnswerText({ html, animate, live, follow }) {
     const step = wordStep(countWords(html));
     let n = 0;
     return lines.map((l) => {
-      if (l.gap) return l;
+      if (l.gap || l.chart) return l;
       const w = wrapWords(l.html, n, step);
       n = w.next;
       return { html: w.html };
@@ -1836,6 +2011,7 @@ function AnswerText({ html, animate, live, follow }) {
     <div ref={ref} className="chat-answer w-full text-[15px] leading-7 text-gray-800 dark:text-gray-200">
       {shown.map((l, i) => (l.gap
         ? <div key={i} className="h-3" aria-hidden="true" />
+        : l.chart ? <AnswerChart key={i} {...l.chart} />
         : <div key={i} dangerouslySetInnerHTML={{ __html: l.html }} />))}
     </div>
   );

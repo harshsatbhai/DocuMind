@@ -113,6 +113,22 @@ html.dark body {
 }
 .chat-answer .answer-point-text { min-width: 0; }
 
+/* Tables in answers */
+.chat-answer .answer-table { overflow-x: auto; margin: 0.5rem 0 0.25rem; }
+.chat-answer table { width: 100%; border-collapse: collapse; font-size: 14.5px; line-height: 1.5; }
+.chat-answer th { text-align: left; font-weight: 600; padding: 0.6rem 0.9rem; border-bottom: 1px solid rgba(107, 114, 128, 0.3); white-space: nowrap; }
+.chat-answer td { padding: 0.6rem 0.9rem; border-bottom: 1px solid rgba(107, 114, 128, 0.15); vertical-align: top; }
+.chat-answer th:first-child, .chat-answer td:first-child { padding-left: 0; }
+.chat-answer th:last-child, .chat-answer td:last-child { padding-right: 0; }
+.chat-answer th.num, .chat-answer td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-answer tr.total td { font-weight: 600; border-bottom: none; }
+.chat-answer tbody tr:last-child td { border-bottom: none; }
+html.dark .chat-answer th { border-bottom-color: rgba(255, 255, 255, 0.14); }
+html.dark .chat-answer td { border-bottom-color: rgba(255, 255, 255, 0.07); }
+.chat-answer .chart-bar { transform-box: fill-box; transform-origin: bottom; animation: bar-grow 600ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes bar-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .chat-answer .chart-bar { animation: none; } }
+
 .chat-answer pre {
   margin: 0.5rem 0;
   padding: 0.75rem 1rem;

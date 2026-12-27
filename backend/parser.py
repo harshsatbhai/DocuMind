@@ -635,36 +635,33 @@ def _picture_chunks(filename: str, pictures: list, describe, progress) -> list:
     return chunks
 
 
-def _chunk_frame(df: pd.DataFrame, filename: str, where: str):
-    """Rows -> records, header repeated per chunk, rows never split, plus a summary chunk."""
-    df = df.dropna(how="all").dropna(axis=1, how="all")
-    if df.empty:
+def _sheet_chunks(grid, filename: str, where: str):
+    """One sheet (or CSV): the exact figures DocuMind worked out, then the rows as records
+    (header repeated per chunk, rows never split). Values appear as the sheet shows them."""
+    from . import sheets
+    table = sheets.find_table(grid)
+    if table is None:
         return []
-    df.columns = [str(c).strip() if not str(c).startswith("Unnamed") else f"Column {i + 1}"
-                  for i, c in enumerate(df.columns)]
-    cols = list(df.columns)
     chunks = []
-
-    # summary chunk: helps "how many", "total", "highest" questions
-    summary = [f"Rows: {len(df)}", f"Columns: {', '.join(cols)}"]
-    for c in cols:
-        num = pd.to_numeric(df[c], errors="coerce")
-        if num.notna().sum() >= max(1, int(0.8 * df[c].notna().sum())) and num.notna().any():
-            summary.append(f"{c}: total {num.sum():g}, average {num.mean():.4g}, "
-                           f"min {num.min():g}, max {num.max():g}")
-    chunks.append(_header(filename, where, "summary") + "\n" + "\n".join(summary))
-
+    about = []
+    if table.title:
+        about.append("Title: " + " / ".join(table.title))
+    if table.notes:
+        about.append("Notes under the table: " + " ".join(table.notes))
+    blocks = sheets.analyse(table)
+    if not blocks and about:
+        blocks = [""]
+    for k, block in enumerate(blocks):
+        head = _header(filename, where, "computed by DocuMind: exact totals and comparisons from every row")
+        text = "\n".join(([*about, ""] if k == 0 and about else []) + [block]).strip()
+        chunks.append(head + "\n" + text)
+    cols = table.header
     col_line = ", ".join(cols)
-    buf, first, length = [], None, 0
-    for idx, (_, row) in enumerate(df.iterrows(), start=2):  # row 1 is the header
-        cells = []
-        for c in cols:
-            v = row[c]
-            if pd.isna(v) or str(v).strip() == "":
-                continue
-            if isinstance(v, float) and v.is_integer():
-                v = int(v)
-            cells.append(f"{c}: {v}")
+    buf, first, length, idx = [], None, 0, 1
+    for idx, row in enumerate(table.rows, start=2):      # row 1 is the header
+        cells = [f"{c}: {shown}" for c, (raw, shown) in zip(cols, row) if shown != ""]
+        if not cells:
+            continue
         rec = " | ".join(cells)
         if buf and length + len(rec) > TABLE_SIZE:
             chunks.append(_header(filename, where, f"rows {first}-{idx - 1}", f"columns: {col_line}") + "\n" + "\n".join(buf))
@@ -678,20 +675,15 @@ def _chunk_frame(df: pd.DataFrame, filename: str, where: str):
 
 
 def _chunk_xlsx(file_bytes: bytes, filename: str):
-    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+    from . import sheets
     chunks = []
-    for ws in wb.worksheets:
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
-        rows = [r for r in rows if any(c is not None and str(c).strip() for c in r)]
-        if not rows:
-            continue
-        header = [str(c).strip() if c is not None else "" for c in rows[0]]
-        df = pd.DataFrame(rows[1:], columns=[h or f"Column {i + 1}" for i, h in enumerate(header)])
-        chunks += _chunk_frame(df, filename, f"Sheet: {ws.title}")
+    for name, grid in sheets.read_xlsx(file_bytes):
+        chunks += _sheet_chunks(grid, filename, f"Sheet: {name}")
     return chunks
 
 
 def _chunk_delimited(file_bytes: bytes, filename: str, sep=None):
+    from . import sheets
     text = _decode_text(file_bytes, filename)
     if sep is None:
         try:
@@ -699,7 +691,12 @@ def _chunk_delimited(file_bytes: bytes, filename: str, sep=None):
         except csv.Error:
             sep = ","
     df = pd.read_csv(io.StringIO(text), sep=sep)
-    return _chunk_frame(df, filename, "table")
+    df = df.dropna(how="all").dropna(axis=1, how="all")
+    if df.empty:
+        return []
+    df.columns = [str(c).strip() if not str(c).startswith("Unnamed") else f"Column {i + 1}"
+                  for i, c in enumerate(df.columns)]
+    return _sheet_chunks(sheets.rows_from_frame(df), filename, "table")
 
 
 # ---------------------------------------------------------------------------
