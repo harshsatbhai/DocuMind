@@ -2955,16 +2955,16 @@ export default function App() {
         await getBackend();          // desktop: waits until the local engine answers
         // Limits, status and the saved workspace are independent: ask for all three at once.
         const [lim, st, ws] = await Promise.all([apiJson('/limits'), apiJson('/status'), apiJson('/workspace')]);
-        if (lim.ok) setLimits({ ...DEFAULT_LIMITS, ...lim.data });
-        if (st.ok) {
-          setAppStatus(st.data);
-          if (st.data.desktop && st.data.provider === 'nvidia' && !st.data.nvidia_key_set) openSettings();
-          if (st.data.desktop && st.data.provider === 'ollama') {
-            // Offline is the default: if Ollama or a model is missing, show the setup steps.
-            apiJson('/settings/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-              .then(({ ok, data }) => { if (ok && data && (!data.ok || (data.missing || []).length)) openSettings(data); });
-          }
+        // A new download of DocuMind: the engine has erased all previous data; the window's own saved
+        // state (theme, saved questions, layout) goes too, then the app starts once more, clean.
+        if (st.ok && st.data.fresh_install) {
+          try { localStorage.clear(); sessionStorage.clear(); } catch { /* storage unavailable */ }
+          await apiJson('/install/fresh-done', { method: 'POST' }).catch(() => {});
+          window.location.reload();
+          return;
         }
+        if (lim.ok) setLimits({ ...DEFAULT_LIMITS, ...lim.data });
+        if (st.ok) setAppStatus(st.data);
         if (ws.ok && ws.data.session_id) {
           setSessionId(ws.data.session_id);
           const docs = (ws.data.documents || []).map(d => ({ id: d.doc_id, name: d.filename, chunks: d.chunks_count, size: d.size_bytes || 0, uploadedAt: d.created_at }));
@@ -2987,11 +2987,23 @@ export default function App() {
           } catch { /* storage unavailable */ }
         }
         setEngineReady(true);
-        // Offline: load the models the user chose last time (first use: none; they load models in Settings).
-        if (isDesktop && st.ok && st.data.provider === 'ollama') {
-          apiJson('/ollama/load-chosen', { method: 'POST' })
-            .then(({ ok, data }) => { if (ok && data && data.not_enough_memory) setNoMemory(data.not_enough_memory); })
-            .catch(() => {});
+        // Setup isn't optional: on every start, DocuMind first loads the models chosen last time (offline),
+        // then checks the AI really works (Ollama running and an LLM, a vision model and an embedding
+        // model loaded; online: a saved key). If not, Settings opens, every time, until it does. Settings
+        // can't be closed before that, so quitting and reopening never skips the setup.
+        if (isDesktop && st.ok) {
+          (async () => {
+            if (st.data.provider === 'ollama') {
+              const chosen = await apiJson('/ollama/load-chosen', { method: 'POST' }).catch(() => ({ ok: false }));
+              if (chosen.ok && chosen.data && chosen.data.not_enough_memory) setNoMemory(chosen.data.not_enough_memory);
+            }
+            const ready = await apiJson('/ai/ready').catch(() => ({ ok: false }));
+            if (ready.ok && ready.data && ready.data.ready) return;
+            const test = st.data.provider === 'ollama'
+              ? await apiJson('/settings/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => ({ ok: false }))
+              : { ok: false };
+            openSettings(test.ok ? test.data : null);
+          })();
         }
         // Look for a newer version a few seconds after start, so it never slows the launch.
         if (isDesktop) setTimeout(() => checkForUpdate().then(u => u && setUpdate(u)).catch(() => {}), 4000);

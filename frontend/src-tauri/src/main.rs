@@ -175,6 +175,27 @@ async fn backend_info(state: tauri::State<'_, Backend>) -> Result<Value, String>
     Err("DocuMind's engine did not start within 90 seconds.".into())
 }
 
+/// Identity of this copy of DocuMind: the app file's number on disk, size and time. Every downloaded
+/// or reinstalled copy is a new file, so it gets a new identity, and the engine then starts with no
+/// previous data. (In-app updates also make a new file; the app marks them first, so data is kept.)
+/// The path isn't part of it, so moving the app (or macOS running it from a temporary place) doesn't count.
+fn install_id() -> String {
+    let Ok(exe) = std::env::current_exe() else { return String::new() };
+    #[cfg(target_os = "linux")]
+    let target = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).unwrap_or(exe);
+    #[cfg(not(target_os = "linux"))]
+    let target = exe;
+    let Ok(meta) = std::fs::metadata(&target) else { return String::new() };
+    let modified = meta.modified().ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    #[cfg(unix)]
+    let file_number = { use std::os::unix::fs::MetadataExt; meta.ino() as u128 };
+    #[cfg(windows)]
+    let file_number = { use std::os::windows::fs::MetadataExt; meta.creation_time() as u128 };
+    format!("{file_number}-{}-{modified}", meta.len())
+}
+
 fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = app.path().app_data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
@@ -182,7 +203,8 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let (mut rx, child) = app
         .shell()
         .sidecar("documind-backend")?
-        .args(["--data-dir".to_string(), data_dir.to_string_lossy().to_string()])
+        .args(["--data-dir".to_string(), data_dir.to_string_lossy().to_string(),
+               "--install-id".to_string(), install_id()])
         .spawn()?;
     *app.state::<Backend>().child.lock().unwrap() = Some(child);
 

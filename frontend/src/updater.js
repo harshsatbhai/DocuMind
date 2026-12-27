@@ -4,7 +4,7 @@
 // the download's signature against the public key in tauri.conf.json before installing it.
 // The check sends nothing about the user's documents or settings: it's one request to GitHub.
 import { invoke } from '@tauri-apps/api/core';
-import { isDesktop } from './api';
+import { isDesktop, apiJson } from './api';
 
 export const DOWNLOAD_PAGE = 'https://documind-desktop.onrender.com';
 
@@ -33,6 +33,9 @@ export async function installUpdate(update, onProgress, onInstalling) {
     }
   });
   onInstalling();
+  // An update isn't a new download: mark it, so the new version keeps this user's data
+  // (a copy downloaded from the website always starts fresh).
+  await apiJson('/install/update-pending', { method: 'POST' }).catch(() => {});
   await invoke('stop_backend');
   await update.install();
   await restartApp();

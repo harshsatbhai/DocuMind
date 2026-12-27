@@ -40,6 +40,12 @@
     "externalBin": [
       "binaries/documind-backend"
     ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    },
     "macOS": {
       "signingIdentity": "-",
       "hardenedRuntime": false

@@ -125,7 +125,25 @@ def status():
     settings = appdata.public_settings()
     return {"desktop": bool(DESKTOP_TOKEN), "storage": storage.BACKEND, "ocr": ocr_available(),
             "provider": settings["provider"], "nvidia_key_set": settings["nvidia_key_set"],
-            "data_dir": str(appdata.data_dir()) if DESKTOP_TOKEN else None}
+            "data_dir": str(appdata.data_dir()) if DESKTOP_TOKEN else None,
+            # a new download: the app also clears its own saved window state, then says so (below)
+            "fresh_install": os.environ.get("DOCUMIND_FRESH_INSTALL") == "1"}
+
+
+@app.post("/install/fresh-done")
+def fresh_install_done():
+    """The app cleared its own saved state for the new download; don't ask it again."""
+    os.environ.pop("DOCUMIND_FRESH_INSTALL", None)
+    return {"ok": True}
+
+
+@app.post("/install/update-pending")
+def update_pending():
+    """Just before an in-app update installs: keep this user's data when the new version opens."""
+    _desktop_only()
+    from . import fresh_install
+    fresh_install.mark_update(appdata.data_dir())
+    return {"ok": True}
 
 # ---- Settings (desktop only: on a shared web server nobody should change the server's AI key)
 class SettingsIn(BaseModel):

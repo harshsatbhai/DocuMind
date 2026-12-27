@@ -50,6 +50,8 @@ def main():
     parser.add_argument("--data-dir", default=None)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--no-stdin-watch", action="store_true", help="for running from a terminal")
+    parser.add_argument("--install-id", default="",
+                        help="identity of this copy of the app; a new one means a new download: start fresh")
     parser.add_argument("--put-back-ollama", default=None,
                         help="internal: after DocuMind quits, start the user's Ollama again as it was")
     args = parser.parse_args()
@@ -68,12 +70,24 @@ def main():
     os.environ["DATABASE_URL"] = ""
     port = args.port or _free_port()
 
+    # A new download (or someone else's earlier copy): erase all previous data before anything opens it.
+    if args.data_dir and args.install_id:
+        from pathlib import Path
+        from backend import fresh_install
+        if fresh_install.check(Path(args.data_dir), args.install_id):
+            os.environ["DOCUMIND_FRESH_INSTALL"] = "1"
+
     import uvicorn
     from backend.main import app
 
     print(json.dumps({"event": "ready", "port": port, "token": os.environ["DOCUMIND_TOKEN"]}), flush=True)
     if not args.no_stdin_watch:
         threading.Thread(target=_exit_when_parent_closes, daemon=True).start()
+    # macOS: erase DocuMind's data if the app is later moved to the Bin.
+    def _cleanup_job():
+        from backend import mac_cleanup
+        mac_cleanup.register()
+    threading.Thread(target=_cleanup_job, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
 
 
