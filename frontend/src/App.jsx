@@ -606,28 +606,28 @@ function ThinkingPicker({ value, onChange, field, model, recommended, depth, onD
   const used = [...DEPTH_OPTIONS].reverse().find(o => Number(o.id) <= Number(wanted.id) && fits(o)) || DEPTH_OPTIONS[0];
   return (
     <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-      <label className="block">
+      <div>
         <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Thinking</span>
-        <select className={field} value={value || 'auto'} onChange={e => onChange(e.target.value)}>
+        <ListBox className={field} value={value || 'auto'} onChange={onChange} label="Thinking">
           {THINKING_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}{o.id === recommended ? ' (recommended)' : ''}</option>)}
-        </select>
-      </label>
+        </ListBox>
+      </div>
       {able && value !== 'off' && onDepth && (
-        <label className="block mt-3">
+        <div className="mt-3">
           <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Thinking depth</span>
-          <select className={field} value={wanted.id} onChange={e => onDepth(e.target.value)}>
+          <ListBox className={field} value={wanted.id} onChange={onDepth} label="Thinking depth">
             {DEPTH_OPTIONS.map(o => (
               <option key={o.id} value={o.id} disabled={!fits(o)}>
                 {o.label} {kTokens(Number(o.id))}{o.id === '4096' ? ' (recommended)' : ''}{fits(o) ? '' : ` (needs a ${kTokens(o.window)} window)`}
               </option>
             ))}
-          </select>
+          </ListBox>
           {used.id !== wanted.id && (
             <span className="block mt-1 text-xs text-amber-700 dark:text-amber-400">
               With the {kTokens(win)} window, DocuMind uses {used.label} ({used.note}).
             </span>
           )}
-        </label>
+        </div>
       )}
       <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
         {able
@@ -1461,11 +1461,11 @@ function OllamaSettings({ form, setForm, onSaved }) {
 
         {/* Right: windows and thinking (these need Save) */}
         <div className="space-y-4">
-          <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+          <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">LLM context window</span>
-            <select className={field} value={form.ollama_context} onChange={e => set('ollama_context', e.target.value)}>
+            <ListBox className={field} value={String(form.ollama_context)} onChange={v => set('ollama_context', v)} label="LLM context window">
               {CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}{tag(c.id, 'ollama_context')}</option>)}
-            </select>
+            </ListBox>
             <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
               How much of your documents the LLM reads for each answer.
               {Number(form.ollama_context) >= 65536 && ' Bigger windows take longer to start answering when they are full.'}
@@ -1476,20 +1476,20 @@ function OllamaSettings({ form, setForm, onSaved }) {
               })()}
               {String(form.ollama_context) !== String(saved.ollama_context) && <span className="block mt-1 font-medium text-blue-600 dark:text-blue-400">Save to apply this change.</span>}
             </span>
-          </label>
+          </div>
 
-          <label className="block rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+          <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
             <span className="text-sm font-medium text-gray-800 dark:text-gray-200">Vision model context window</span>
-            <select className={field} value={String(form.ollama_vision_context || '8192')} onChange={e => set('ollama_vision_context', e.target.value)}>
+            <ListBox className={field} value={String(form.ollama_vision_context || '8192')} onChange={v => set('ollama_vision_context', v)} label="Vision model context window">
               {VISION_CONTEXT_OPTIONS.map(c => <option key={c.id} value={c.id}>{c.label}{c.id === '8192' ? ' (default)' : ''}</option>)}
-            </select>
+            </ListBox>
             <span className="block mt-2 text-xs text-gray-500 dark:text-gray-400">
               {visionValue === 'same'
                 ? 'The LLM reads the images, so it uses the LLM context window instead.'
                 : visionValue === 'off' ? 'Image analysis is off.' : 'How much the vision model can hold: the picture, the question and its reasoning.'}
               {String(form.ollama_vision_context || '8192') !== String(saved.ollama_vision_context || '8192') && <span className="block mt-1 font-medium text-blue-600 dark:text-blue-400">Save to apply this change.</span>}
             </span>
-          </label>
+          </div>
 
           <ThinkingPicker field={field} value={form.thinking} onChange={v => set('thinking', v)}
             depth={form.think_budget} onDepth={v => set('think_budget', v)}
@@ -1534,7 +1534,7 @@ function OllamaSettings({ form, setForm, onSaved }) {
       </div>
 
       <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-        <div className="text-base font-semibold text-gray-800 dark:text-gray-200">In memory now</div>
+        <h4 className="text-lg font-semibold text-gray-800 dark:text-gray-200">In memory now</h4>
         {!catalog?.running ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">Ollama isn't running.</p>
           : inMemory.length === 0 ? <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">No models in memory. They load when you ask a question, or with Load.</p>
           : (
@@ -3145,6 +3145,15 @@ export default function App() {
   const suggestReq = useRef(0);
   
   const [input, setInput] = useState('');
+  // A click in the question box flashes its border blue for a moment: "you can type here".
+  const [promptFlash, setPromptFlash] = useState(false);
+  const flashTimer = useRef(null);
+  const flashPrompt = () => {
+    clearTimeout(flashTimer.current);
+    setPromptFlash(true);
+    flashTimer.current = setTimeout(() => setPromptFlash(false), 900);
+  };
+  useEffect(() => () => clearTimeout(flashTimer.current), []);
   
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -3341,7 +3350,8 @@ export default function App() {
               if (chosen.ok && chosen.data && chosen.data.not_enough_memory) setNoMemory(chosen.data.not_enough_memory);
             }
             const ready = await apiJson('/ai/ready').catch(() => ({ ok: false }));
-            if (ready.ok && ready.data && ready.data.ready) return;
+            // a new download always starts in Settings: set up, or a check-up when models are already there
+            if (ready.ok && ready.data && ready.data.ready && !st.data.first_run) return;
             const test = st.data.provider === 'ollama'
               ? await apiJson('/settings/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => ({ ok: false }))
               : { ok: false };
@@ -3409,7 +3419,14 @@ export default function App() {
   const providerChanged = !!settingsForm && !!settingsSaved && settingsForm.provider !== settingsSaved.provider;
   const canSaveSettings = unsaved.length > 0 || providerChanged || !!(settingsForm && settingsForm.nvidia_api_key);
   const canCloseSettings = unsaved.length === 0 && (!isDesktop || !!(aiReady && aiReady.ready));
-  const closeSettings = () => { if (canCloseSettings) setShowSettings(false); };
+  const closeSettings = () => {
+    if (!canCloseSettings) return;
+    setShowSettings(false);
+    if (isDesktop && appStatus?.first_run) {         // setup done: no more first-run Settings
+      apiJson('/install/setup-done', { method: 'POST' }).catch(() => {});
+      setAppStatus(s => (s ? { ...s, first_run: false } : s));
+    }
+  };
   // first use: the LLM and vision model aren't loaded yet, so Settings can't close
   const needModels = isDesktop && local && unsaved.length === 0 && !!aiReady && !aiReady.ready
     && (aiReady.missing || []).some(m => /LLM|vision/.test(m));
@@ -4182,13 +4199,15 @@ export default function App() {
             <div className="flex items-center gap-3 mb-4">
               <Settings className="w-6 h-6 text-blue-600 dark:text-blue-400" />
               <h3 className="text-lg font-semibold text-blue-600 dark:text-blue-400">Settings</h3>
+              {needModels && <span className="ml-auto text-xs text-gray-500 dark:text-gray-400" id="close-settings-label">Load a LLM and Vision model first</span>}
               <button
                 type="button"
                 onClick={closeSettings}
                 disabled={!canCloseSettings}
                 aria-label="Close settings"
+                aria-describedby={needModels ? 'close-settings-label' : undefined}
                 title={canCloseSettings ? 'Close settings' : closeHint}
-                className="ml-auto p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-800 dark:hover:text-gray-100 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                className={`${needModels ? '' : 'ml-auto '}p-1.5 rounded-lg text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-800 dark:hover:text-gray-100 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500`}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -4249,10 +4268,12 @@ export default function App() {
             <div className="flex justify-between gap-3">
               <span />
               <div className="flex gap-3">
-                <button onClick={closeSettings} disabled={!canCloseSettings} title={canCloseSettings ? undefined : closeHint}
-                        className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none">
-                  {needModels ? 'Load a LLM and Vision model first' : 'Cancel'}
-                </button>
+                {!needModels && (
+                  <button onClick={closeSettings} disabled={!canCloseSettings} title={canCloseSettings ? undefined : closeHint}
+                          className="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none">
+                    Cancel
+                  </button>
+                )}
                 <button onClick={saveSettings}
                         title={canSaveSettings ? undefined : 'Nothing to save: model choices save themselves.'}
                         disabled={settingsBusy || !canSaveSettings || (settingsForm.provider === 'nvidia' && !settingsForm.nvidia_key_set && !settingsForm.nvidia_api_key)}
@@ -4798,10 +4819,12 @@ export default function App() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
+                  onMouseDown={flashPrompt}
+                  onFocus={flashPrompt}
                   placeholder="Ask a question about your documents or how to use DocuMind..."
                   disabled={isTyping}
                   rows={1}
-                  className="prompt-input w-full pl-5 pr-14 py-4 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-2xl text-[15px] focus:outline-none disabled:opacity-50 transition-[border-color,box-shadow] duration-150 resize-none overflow-y-auto max-h-[150px] hide-scrollbar"
+                  className={`prompt-input ${promptFlash ? 'prompt-flash ' : ''}w-full pl-5 pr-14 py-4 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-gray-100 rounded-2xl text-[15px] focus:outline-none disabled:opacity-50 resize-none overflow-y-auto max-h-[150px] hide-scrollbar`}
                 />
                 <button 
                   onClick={() => handleSendMessage(input)}

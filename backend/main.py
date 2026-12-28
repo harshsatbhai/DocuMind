@@ -206,7 +206,22 @@ def status():
             "provider": settings["provider"], "nvidia_key_set": settings["nvidia_key_set"],
             "data_dir": str(appdata.data_dir()) if DESKTOP_TOKEN else None,
             # a new download: the app also clears its own saved window state, then says so (below)
-            "fresh_install": os.environ.get("DOCUMIND_FRESH_INSTALL") == "1"}
+            "fresh_install": os.environ.get("DOCUMIND_FRESH_INSTALL") == "1",
+            # first start of this download: Settings opens for setup (or a check-up) until it's done once
+            "first_run": bool(DESKTOP_TOKEN) and not (appdata.data_dir() / SETUP_DONE).exists()}
+
+
+SETUP_DONE = "setup_done"
+
+
+@app.post("/install/setup-done")
+def setup_done():
+    """Settings was closed with the AI ready: later starts open Settings only when something's missing."""
+    try:
+        (appdata.data_dir() / SETUP_DONE).write_text("1")
+    except OSError:
+        pass
+    return {"ok": True}
 
 
 @app.post("/install/fresh-done")

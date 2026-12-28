@@ -62,10 +62,17 @@ textarea:focus {
   box-shadow: none !important;
 }
 
-/* The question box: a blue border while you type */
-textarea.prompt-input:focus {
+/* The question box: when clicked, its border lights up blue for a moment, then fades back */
+textarea.prompt-input {
+  transition: border-color 500ms ease-out, box-shadow 500ms ease-out;
+}
+textarea.prompt-input.prompt-flash {
   border-color: #3b82f6 !important;               /* blue-500 */
   box-shadow: 0 0 0 1px #3b82f6 !important;      /* a 2px blue edge, without moving the text */
+  transition: border-color 120ms ease-out, box-shadow 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  textarea.prompt-input, textarea.prompt-input.prompt-flash { transition: none; }
 }
 
 html.dark,
