@@ -2875,10 +2875,6 @@ function DocumentsModal({ documents, selected, onToggle, onSetMany, onClose }) {
   const types = useMemo(() => [...new Set(documents.map(d => fileExt(d.name)).filter(Boolean))].sort(), [documents]);
   const rows = newestFirst.filter(d => passesFilters(d, filters));
   const nFilters = activeFilterCount(filters);
-  const allChecked = rows.length > 0 && rows.every(d => selected.has(d.id));
-  const someChecked = rows.some(d => selected.has(d.id));
-  const headRef = useRef(null);
-  useEffect(() => { if (headRef.current) headRef.current.indeterminate = someChecked && !allChecked; }, [someChecked, allChecked]);
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape' && !showFilter) onClose(); };
     window.addEventListener('keydown', onKey);
@@ -2932,17 +2928,7 @@ function DocumentsModal({ documents, selected, onToggle, onSetMany, onClose }) {
           <table className="w-full border-collapse">
             <thead className="sticky top-0 bg-gray-50 dark:bg-gray-800 z-[1]">
               <tr>
-                <th className={`${th} w-10`}>
-                  <input
-                    ref={headRef}
-                    type="checkbox"
-                    checked={allChecked}
-                    disabled={rows.length === 0}
-                    onChange={() => onSetMany(rows.map(d => d.id), !allChecked)}
-                    aria-label={allChecked ? 'Uncheck all shown documents' : 'Check all shown documents'}
-                    className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                  />
-                </th>
+                <th className={`${th} w-10`}><span className="sr-only">Active</span></th>
                 <th className={th}>Document name</th>
                 <th className={th}>Type</th>
                 <th className={`${th} text-right`}>Size</th>
@@ -3671,20 +3657,30 @@ export default function App() {
   };
 
   // Ask the AI for 3 questions about a newly indexed document; keep the current ones if it fails.
-  const suggestFor = async (sid, doc) => {
+  const suggestFor = async (sid, doc, picked = false) => {
     const req = ++suggestReq.current;
     // The previous questions fade out now; the new ones fade in when they're ready.
-    setSuggest({ sessionId: sid, docId: doc.id, questions: null });
+    setSuggest({ sessionId: sid, docId: doc.id, questions: null, picked });
     const form = new FormData();
     form.append('session_id', sid);
     form.append('doc_id', doc.id);
     try {
       const { ok, data } = await apiJson('/suggest', { method: 'POST', body: form });
       if (req !== suggestReq.current) return;
-      setSuggest({ sessionId: sid, docId: doc.id, questions: ok && Array.isArray(data.questions) ? data.questions : [] });
+      setSuggest({ sessionId: sid, docId: doc.id, questions: ok && Array.isArray(data.questions) ? data.questions : [], picked });
     } catch {
-      if (req === suggestReq.current) setSuggest({ sessionId: sid, docId: doc.id, questions: [] });
+      if (req === suggestReq.current) setSuggest({ sessionId: sid, docId: doc.id, questions: [], picked });
     }
+  };
+
+  // Clicking a document in the sidebar: its box gets a thin blue border and "Try asking" shows
+  // 3 questions about it (until another document is clicked or new files are indexed).
+  const pickedDoc = suggest && suggest.picked ? suggest.docId : null;
+  const pickDoc = (doc, e) => {
+    if (e && e.target.closest('input, button, a, [role="menu"], [role="menuitem"], textarea')) return;
+    if (renamingDoc === doc.id || !sessionId) return;
+    if (pickedDoc === doc.id && suggest && suggest.questions !== null && suggest.questions.length) return;
+    suggestFor(sessionId, doc, true);
   };
 
   const triggerFilePicker = () => fileInputRef.current?.click();
@@ -4533,10 +4529,19 @@ export default function App() {
           {documents.length > 0 && (
             <div className="flex items-center justify-between mt-8 mb-3 shrink-0">
               <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wider">INDEXED ({documents.length})</h3>
-              <div className="flex gap-2 text-xs text-blue-600 dark:text-blue-400 font-medium">
-                <button onClick={selectAll} className="hover:underline focus:outline-none">All</button>
-                <span className="text-gray-300 dark:text-gray-700">|</span>
-                <button onClick={selectNone} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:underline focus:outline-none">None</button>
+              <div className="flex gap-2 text-xs font-medium">
+                {(() => {
+                  const all = documents.length > 0 && documents.every(d => selectedDocs.has(d.id));
+                  const none = selectedDocs.size === 0;
+                  const look = (on) => `${on ? 'text-blue-600 dark:text-blue-400' : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'} hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded`;
+                  return (
+                    <>
+                      <button onClick={selectAll} aria-pressed={all} className={look(all)}>All</button>
+                      <span className="text-gray-300 dark:text-gray-700">|</span>
+                      <button onClick={selectNone} aria-pressed={none} className={look(none)}>None</button>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -4555,7 +4560,13 @@ export default function App() {
             >
               <div className="space-y-2 pb-6">
                 {[...documents].reverse().map((doc) => (
-                  <div key={doc.id} id={`doc-${doc.id}`} className={`relative group/doc flex items-start gap-3 p-3 bg-white dark:bg-gray-900 border rounded-lg shadow-sm transition-[border-color,box-shadow] duration-500 ${highlightDoc === doc.id ? 'border-blue-500 ring-2 ring-blue-500/30' : 'border-gray-200 dark:border-gray-700'}`}>
+                  <div key={doc.id} id={`doc-${doc.id}`}
+                       onClick={(e) => pickDoc(doc, e)}
+                       onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); pickDoc(doc); } }}
+                       tabIndex={0}
+                       aria-current={pickedDoc === doc.id ? 'true' : undefined}
+                       title="Click for questions about this document"
+                       className={`relative group/doc flex items-start gap-3 p-3 bg-white dark:bg-gray-900 border rounded-lg shadow-sm cursor-pointer transition-[border-color,box-shadow] duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${highlightDoc === doc.id ? 'border-blue-500 ring-2 ring-blue-500/30' : pickedDoc === doc.id ? 'border-blue-500' : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'}`}>
                     <input 
                       type="checkbox" 
                       checked={selectedDocs.has(doc.id)}
