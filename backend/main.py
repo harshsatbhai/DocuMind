@@ -85,6 +85,9 @@ def clean_llm_response(text: str) -> str:
     text = re.sub(r"<code>.*?</code>", lambda m: keep(m.group(0)), text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"`([^`\n]+)`", lambda m: keep("<code>" + html.escape(m.group(1)) + "</code>"), text)
 
+    # DocuMind's own excerpt labels ("[Source: file | page 1]") are never part of an answer.
+    text = re.sub(r"[ \t]*[\[(]\s*Sources?:\s*[^\]\)\n]*[\])]", "", text, flags=re.I)
+
     # Tables: markdown tables (| a | b |) and the model's own HTML tables become plain, tidy
     # <table> HTML on one line, so they show as real tables. A chart line ([chart: bar | Title])
     # stays on a line of its own; the app draws it from the table just above it.
@@ -809,7 +812,9 @@ RULES FOR YOUR RESPONSE FORMATTING:
 7. Show code inside <pre><code></code></pre> for blocks and <code></code> for short names, never with ``` fences. Inside them write < as &lt;, > as &gt; and & as &amp;, and copy the code exactly.
 8. Use a table whenever you compare numbers across several items or periods, or list records with several fields: a markdown table with a header row, a |---|---| line, then one row per item. Keep every number exactly as in the documents, with its unit ($, %), and put a Total row last when it helps. Don't use a table for a single number or for prose.
 9. Charts: to show a table as a chart, write [chart: bar | Chart title] on its own line right after that table ([chart: line | Chart title] for values over time). The chart uses the table's first column as labels and its amount columns as bars. Add a chart when the user asks for one, or when amounts across categories or periods are compared. At most 2 charts per answer.
-10. Structure for analysis, summary, review and "key points" requests, for any document: an <h3> title; one or two sentences on what the document or data is; then <h4> sections, each with a table or numbered points; end with <h4>Key findings</h4> (or <h4>Summary</h4> / <h4>Conclusion</h4>) as 3 to 6 numbered points that state the most important facts with their numbers. Add one short "Note:" line at the end only for an important caveat (for example, the data covers only selected vendors). Short factual questions get a short, direct answer without this structure.
+10. Structure for analysis, summary, review and "key points" requests, for any document: an <h3> title; one or two sentences on what the document or data is; then <h4> sections, each with a table or numbered points; end with <h4>Key findings</h4> (or <h4>Summary</h4> / <h4>Conclusion</h4>) as 3 to 6 numbered points that state the most important facts with their numbers. Key findings sum up across the sections: never repeat an earlier sentence or point. Add one short "Note:" line at the end only for a limitation the documents actually show (for example, the data covers only selected vendors); never claim the documents lack something without checking the excerpts.
+11. Simple factual questions (asking for one or two facts, like "What was revenue in Q3?" or "Who owns the audit?"): answer in 1 to 3 sentences with the exact figures. No headings, tables, charts, Key findings or Note, unless the user asks for them.
+12. Never write the [Source: ...] lines in your answer; name the file, page or sheet in words instead when it helps.
 
 EXAMPLE (structure only; the names and numbers come from the documents):
 <h3>Invoice expenditure summary</h3>
@@ -1110,11 +1115,104 @@ def _photo_prompt(photos, user_prompt: str) -> str:
             "Say which file each part of your answer comes from.\n" + PHOTO_ANSWER_GUIDE + "\n\n" + user_prompt)
 
 
+# Simple factual questions get short answers, whatever model wrote them: no tables, charts,
+# headings, Key findings or Note unless the question asks for them.
+_ASKS_STRUCTURE = re.compile(
+    r"\b(chart|graph|plot|visuali[sz]\w*|diagram|draw|table|tabular|key\s+(findings|points|takeaways)|summar\w*|overview"
+    r"|analy[sz]\w*|review\w*|assess\w*|evaluat\w*|compar\w*|contrast|versus|vs|explain\w*|describe|discuss|detail\w*"
+    r"|list\w*|break\s*down|breakdown|step\s+by\s+step|trend\w*|each|every|all\s+(the|of)|why|how\s+(does|do|did|can|could|would|should)"
+    r"|report|conclusion|findings|insights?|recommend\w*|pros|cons|risks?|plan)\b", re.I)
+
+
+def _is_simple(question: str) -> bool:
+    q = (question or "").strip()
+    return bool(q) and len(q.split()) <= 25 and not _ASKS_STRUCTURE.search(q)
+
+
+SHORT_ANSWER = ("\n(This is a simple factual question: answer in 1 to 3 sentences with the exact figures. "
+                "No headings, tables, charts, Key findings or Note.)")
+_SUMMARY_HEAD = re.compile(r"<h[34]>\s*(key\s+(findings|takeaways|points)|summary|conclusions?|in\s+short)\s*:?\s*</h[34]>", re.I)
+
+
+def _words(text: str) -> set:
+    return {w for w in re.findall(r"[a-z]{3,}", re.sub(r"<[^>]+>", " ", text.lower()))}
+
+
+def _numbers(text: str) -> set:
+    return {x.replace(",", "").rstrip(".") for x in re.findall(r"(?<![A-Za-z\d])\d[\d,]*(?:\.\d+)?", re.sub(r"<[^>]+>", " ", text))}   # not "Q3", "FY2027"
+
+
+def _repeats(point: str, earlier: str) -> bool:
+    """A finding that says what an earlier sentence already said: same figures, mostly same words."""
+    pw, ew = _words(point), _words(earlier)
+    if not pw or not ew:
+        return False
+    nums = _numbers(point)
+    overlap = len(pw & ew) / min(len(pw), len(ew))
+    if nums:
+        return nums <= _numbers(earlier) and overlap >= 0.35
+    return len(pw & ew) / len(pw | ew) >= 0.6
+
+
+def _drop_repeated_findings(answer: str) -> str:
+    """Key findings / Summary points that only repeat an earlier point are left out."""
+    m = _SUMMARY_HEAD.search(answer)
+    if not m:
+        return answer
+    before, after = answer[:m.start()], answer[m.end():]
+    nxt = re.search(r"<h[34]>|^<b>Note:</b>|^Note:", after, re.M)
+    section, rest = (after[:nxt.start()], after[nxt.start():]) if nxt else (after, "")
+    prose = re.sub(r"<table\b.*?</table>", " ", before, flags=re.S | re.I)      # tables aren't "said" yet
+    earlier = [x for x in re.split(r"\n|(?<=[.!?])\s+(?=\d+\.\s)", prose) if len(_words(x)) >= 3]
+    points = re.split(r"(?m)^(?=\s*\d{1,2}\.\s)", section)
+    kept = [pt for pt in points if not re.match(r"\s*\d{1,2}\.\s", pt) or not any(_repeats(pt, e) for e in earlier)]
+    numbered = [k for k in kept if re.match(r"\s*\d{1,2}\.\s", k)]
+    if not numbered:
+        return (before.rstrip() + "\n\n" + rest.lstrip()).strip()
+    n = iter(range(1, 100))
+    body = "".join(re.sub(r"^(\s*)\d{1,2}\.", lambda mm: f"{mm.group(1)}{next(n)}.", k) if re.match(r"\s*\d{1,2}\.\s", k) else k for k in kept)
+    if not body.endswith("\n") and rest:
+        body += "\n"
+    return before + m.group(0) + body + rest
+
+
+def _shorten(answer: str) -> str:
+    """For a simple factual question: keep the plain answer, without the analysis layout."""
+    text = re.sub(r"\n?\[chart:[^\]\n]*\]\n?", "\n", answer)
+    m = _SUMMARY_HEAD.search(text)
+    if m:
+        after = text[m.end():]
+        nxt = re.search(r"<h[34]>", after)
+        trimmed = text[:m.start()] + (after[nxt.start():] if nxt else "")
+        if _plain_len(trimmed) >= 40:
+            text = trimmed
+    no_note = re.sub(r"(?m)^\s*(<b>)?Note:(</b>)?.*$", "", text)
+    if _plain_len(no_note) >= 40:
+        text = no_note
+    no_tables = re.sub(r"<table\b.*?</table>", "", text, flags=re.S | re.I)
+    if _plain_len(no_tables) >= 60:
+        text = no_tables
+    no_heads = re.sub(r"<h[34]>.*?</h[34]>", "", text, flags=re.S | re.I)
+    if _plain_len(no_heads) >= 40:
+        text = no_heads
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _plain_len(html_text: str) -> int:
+    return len(re.sub(r"\s+", " ", re.sub(r"<[^>]+>|\[chart:[^\]]*\]", " ", html_text)).strip())
+
+
+def _shape(final: str, question: str = None) -> str:
+    """Layout rules that hold for every model: no repeated findings; simple questions stay short."""
+    if not question:
+        return final
+    final = _drop_repeated_findings(final)
+    return _shorten(final) if _is_simple(question) else _add_chart(final, question)
+
+
 def _finish(raw: str, hider, question: str = None) -> str:
     """The answer as shown: cleaned up, with hidden secrets restored (masked or real, per Settings)."""
-    final = clean_llm_response(raw)
-    if question:
-        final = _add_chart(final, question)
+    final = _shape(clean_llm_response(raw), question)
     if hider and hider.count:
         final = hider.restore(final, appdata.load_settings()["secrets_in_answers"], html_escape=True)
     return final
@@ -1125,7 +1223,7 @@ _HALF_TAG = re.compile(r"<[^>]*$")
 _HALF_PLACEHOLDER = re.compile(r"\[[A-Z_]*\d*$")
 
 
-def _partial(raw: str, hider) -> str:
+def _partial(raw: str, hider, question: str = None) -> str:
     """An answer still being written, ready to show: finished parts cleaned like the final answer,
     and nothing half-written that would flash (an open <think> block, a cut-off tag or placeholder)."""
     text = ai._THINK.sub("", raw)
@@ -1138,7 +1236,7 @@ def _partial(raw: str, hider) -> str:
     text = re.sub(r"\[\s*c[^\]\n]*$", "", text, flags=re.I)
     if hider and hider.count:
         text = _HALF_PLACEHOLDER.sub("", text)
-    return _finish(text, hider) if text.strip() else ""
+    return _finish(text, hider, question) if text.strip() else ""
 
 
 @app.post("/query/stream")
@@ -1174,6 +1272,8 @@ async def query_stream(
     think = think and bool(context or parts)
     asked = question if searched == question else f"{question}\n(In full: {searched})"
     asked = _for_documents(asked) if ((context or parts) and system_prompt is ANSWER_SYSTEM_PROMPT) else asked
+    if system_prompt is ANSWER_SYSTEM_PROMPT and _is_simple(question):
+        asked += SHORT_ANSWER
     with_history = lambda ctx: (history + "\n\n" if history else "") + _user_prompt(ctx, asked, note)
     user_prompt = with_history(context)
 
@@ -1214,7 +1314,7 @@ async def query_stream(
                     raw += piece
                     now = time.monotonic()
                     if now - last >= 0.05:          # at most ~20 updates a second
-                        shown = _partial(raw, hider)
+                        shown = _partial(raw, hider, question)
                         if shown and shown != sent:
                             yield line({"type": "partial", "answer": shown})
                             sent, last = shown, now
@@ -1269,6 +1369,8 @@ async def query(
         context, photos = "", []          # a question about DocuMind itself: no excerpts needed
     asked = question if searched == question else f"{question}\n(In full: {searched})"
     asked = _for_documents(asked) if (context and system_prompt is ANSWER_SYSTEM_PROMPT) else asked
+    if system_prompt is ANSWER_SYSTEM_PROMPT and _is_simple(question):
+        asked += SHORT_ANSWER
     user_prompt = (history + "\n\n" if history else "") + _user_prompt(context, asked, note)
 
     try:
@@ -1283,7 +1385,7 @@ async def query(
             raw_answer = await run_in_threadpool(ai.answer_with_images, system_prompt, photo_prompt, photos, None, think and bool(context))
         else:
             raw_answer = await run_in_threadpool(ai.chat, system_prompt, user_prompt, None, think and bool(context))
-        final_answer = _add_chart(clean_llm_response(raw_answer), question)
+        final_answer = _shape(clean_llm_response(raw_answer), question)
         hider = getattr(raw_answer, "redactor", None)
         if hider and hider.count:
             # Online AI answered with placeholders; show masked (default) or real values.
