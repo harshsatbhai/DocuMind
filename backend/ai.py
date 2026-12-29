@@ -98,14 +98,26 @@ class Thought(str):
     """A piece of the model's reasoning while it streams (shown as "Thinking...", never as the answer)."""
 
 
-# Questions worth reasoning about first: analysis, comparison, calculation, judgement, explanation.
+# Questions worth reasoning about first: analysis, comparison, calculation, judgement, explanation,
+# checks against rules. Plain look-ups ("How many people are on the team?", "What was the root
+# cause?", "Where does the Calvin cycle take place?") are answered straight away.
 _NEEDS_THINKING = re.compile(
-    r"\b(analy[sz]\w*|summar\w*|review\w*|assess\w*|evaluat\w*|compar\w*|contrast\w*|differ\w*|versus|vs)\b"
-    r"|\b(calculat\w*|comput\w*|total|sum|average|mean|percent\w*|ratio|growth|increas\w*|decreas\w*|trend\w*|forecast\w*)\b"
-    r"|\bhow\s+(many|much)\b|\b(highest|lowest|largest|smallest|most|least|best|worst|rank\w*)\b|%"
-    r"|\b(why|explain\w*|reason\w*|cause\w*|impact\w*|implicat\w*|risk\w*|pros|cons|recommend\w*|should)\b"
-    r"|\b(check|verify|validat\w*|consistent|inconsisten\w*|contradict\w*|missing|complian\w*|allowed|permitted)\b"
-    r"|\bdoes\s+(this|the|it)\b|\bwhat\s+if\b|\bwhich\s+(one|of)\b", re.I)
+    r"\b(analy[sz]\w*|summar\w*|review\w*|assess\w*|evaluat\w*|compar\w*|contrast\w*|differences?|versus|vs)\b"
+    r"|\b(calculat\w*|comput\w*|estimat\w*|work\s+out|average|mean|percent\w*|ratio|growth|grew|increas\w*|decreas\w*"
+    r"|trend\w*|forecast\w*|projection|step\s+by\s+step)\b|%"
+    r"|\b(why|explain\w*|reasons?|reasoning|impact\w*|implicat\w*|risks?|pros|cons|recommend\w*|should|caused)\b"
+    r"|\b(check|verify|validat\w*|consistent|inconsisten\w*|contradict\w*|complian\w*|allowed|permitted|violat\w*"
+    r"|bugs?|problems?|issues?|gaps?)\b"
+    r"|\b(each|every|split|break\s*down|longest|shortest|in\s+order)\b"
+    r"|\bwhat\s+if\b|\bif\s+\w+\s+(misses|wants|sends|reaches|hits)\b", re.I)
+
+
+def needs_thinking(question: str) -> bool:
+    """Auto mode: reason first for questions that need it; long, many-part questions always do."""
+    q = question or ""
+    # "how many ... in 2025?", "30 hours a week: how much leave?": a figure to work with means a calculation
+    sums = re.search(r"\bhow\s+(much|many)\b", q, re.I) and re.search(r"\d", q)
+    return bool(_NEEDS_THINKING.search(q) or sums) or len(q.split()) > 30 or q.count("?") >= 2
 
 
 def thinking_mode(settings=None) -> str:
@@ -126,7 +138,7 @@ def should_think(question: str, settings=None) -> bool:
     model = s.get("ollama_chat_model", "") if s.get("provider") == "ollama" else NVIDIA_CHAT_MODEL
     if s.get("provider") == "ollama" and not models_list.thinks(model):
         return False
-    return mode == "on" or bool(_NEEDS_THINKING.search(question or ""))
+    return mode == "on" or needs_thinking(question)
 NVIDIA_REASONING_ROOM = 4096   # extra tokens for models that reason before answering
 NVIDIA_ANSWER_REASONING = 16384   # online answers: Nemotron reasons as it sees fit, within this room
 
